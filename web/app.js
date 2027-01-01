@@ -616,9 +616,10 @@ function renderTimeline(data) {
     }
   }
 
-  // X-axis ticks: midnight day markers when multi-day, evenly spaced times for <= 30h
-  const multiDay = (maxTs - minTs) > 30 * 3600;
-  if (multiDay) {
+  // X-axis ticks: snapped to clean local hour boundaries with bold date markers at midnight
+  const spanSec = maxTs - minTs;
+  const spanHours = spanSec / 3600;
+  if (spanHours > 144) {
     const startDate = new Date(minTs * 1000);
     const cur = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + 1);
     const ticks = [];
@@ -626,17 +627,57 @@ function renderTimeline(data) {
       ticks.push(Math.floor(cur.getTime() / 1000));
       cur.setDate(cur.getDate() + 1);
     }
-    const step = Math.max(1, Math.ceil(ticks.length / 7));
+    const step = Math.max(1, Math.ceil(ticks.length / 8));
     for (let i = 0; i < ticks.length; i += step) {
       const ts = ticks[i];
+      const tx = xOf(ts);
+      if (tx < pad.left + 16 || tx > W - pad.right - 16) continue;
+      svg.appendChild(svgEl("line", {
+        x1: tx.toFixed(1), y1: pad.top + plotH, x2: tx.toFixed(1), y2: pad.top + plotH + 4,
+        class: "chart-grid-line",
+      }));
       svg.appendChild(svgEl("text", {
-        x: xOf(ts), y: H - 6, "text-anchor": "middle", class: "chart-axis-text",
+        x: tx.toFixed(1), y: H - 6, "text-anchor": "middle", class: "chart-axis-text", "font-weight": 700,
       }, shortDateFmt.format(new Date(ts * 1000))));
+    }
+  } else if (spanHours >= 2) {
+    const tickStepH =
+      spanHours <= 8 ? 1 :
+      spanHours <= 16 ? 2 :
+      spanHours <= 30 ? 3 :
+      spanHours <= 84 ? 6 : 12;
+    const startDt = new Date(minTs * 1000);
+    const cur = new Date(
+      startDt.getFullYear(),
+      startDt.getMonth(),
+      startDt.getDate(),
+      Math.floor(startDt.getHours() / tickStepH) * tickStepH,
+      0,
+      0
+    );
+    while (cur.getTime() / 1000 < minTs) {
+      cur.setHours(cur.getHours() + tickStepH);
+    }
+    for (let d = new Date(cur); d.getTime() / 1000 <= maxTs; d.setHours(d.getHours() + tickStepH)) {
+      const ts = Math.round(d.getTime() / 1000);
+      const tx = xOf(ts);
+      if (tx < pad.left + 16 || tx > W - pad.right - 16) continue;
+      const isMidnight = d.getHours() === 0;
+      const label = isMidnight ? shortDateFmt.format(d) : `${String(d.getHours()).padStart(2, "0")}:00`;
+      svg.appendChild(svgEl("line", {
+        x1: tx.toFixed(1), y1: pad.top + plotH, x2: tx.toFixed(1), y2: pad.top + plotH + 4,
+        class: "chart-grid-line",
+      }));
+      svg.appendChild(svgEl("text", {
+        x: tx.toFixed(1), y: H - 6, "text-anchor": "middle",
+        class: "chart-axis-text",
+        "font-weight": isMidnight ? 700 : null,
+      }, label));
     }
   } else {
     const tickCount = 5;
     for (let i = 0; i <= tickCount; i++) {
-      const ts = Math.round(minTs + (i / tickCount) * (maxTs - minTs));
+      const ts = Math.round(minTs + (i / tickCount) * spanSec);
       svg.appendChild(svgEl("text", {
         x: xOf(ts), y: H - 6,
         "text-anchor": i === 0 ? "start" : i === tickCount ? "end" : "middle",
@@ -1474,7 +1515,26 @@ function formatUSD(val, { compact = false } = {}) {
   return `~$${val.toFixed(2)}`;
 }
 
-function renderCompactBarChart({ svgId, wrapId, tooltipId, items, getValue, getLabel, getColor, formatTooltip, emptyText, yFormatter }) {
+function computeNiceAxisScale(rawMax, unit = "number") {
+  const safeMax = Math.max(rawMax, 1);
+  if (unit === "minutes") {
+    const candidates = [1, 2, 5, 10, 15, 20, 30, 60, 120, 180, 240, 300, 360, 480, 600];
+    const step = candidates.find((s) => Math.ceil(safeMax / s) <= 4);
+    if (step) {
+      const tickCount = Math.max(2, Math.ceil(safeMax / step));
+      return { maxV: step * tickCount, step, tickCount };
+    }
+  }
+  const rough = safeMax / 4;
+  const mag = 10 ** Math.floor(Math.log10(rough));
+  const norm = rough / mag;
+  const mult = norm <= 1 ? 1 : norm <= 2 ? 2 : (mag >= 10 && norm <= 2.5) ? 2.5 : norm <= 5 ? 5 : 10;
+  const step = mult * mag;
+  const tickCount = Math.max(2, Math.ceil(safeMax / step));
+  return { maxV: step * tickCount, step, tickCount };
+}
+
+function renderCompactBarChart({ svgId, wrapId, tooltipId, items, getValue, getLabel, getColor, formatTooltip, emptyText, yFormatter, yUnit }) {
   const svg = document.getElementById(svgId);
   const wrap = document.getElementById(wrapId);
   const tooltip = document.getElementById(tooltipId);
@@ -1492,10 +1552,11 @@ function renderCompactBarChart({ svgId, wrapId, tooltipId, items, getValue, getL
   const pw = W - pad.left - pad.right;
   const ph = H - pad.top - pad.bottom;
 
-  const maxV = Math.max(...items.map(getValue), 1);
+  const rawMax = Math.max(...items.map(getValue), 1);
+  const { maxV, step: yStep, tickCount } = computeNiceAxisScale(rawMax, yUnit);
 
-  for (let i = 0; i <= 3; i++) {
-    const val = (maxV * i) / 3;
+  for (let i = 0; i <= tickCount; i++) {
+    const val = yStep * i;
     const y = pad.top + ph - (val / maxV) * ph;
     svg.appendChild(svgEl("line", { x1: pad.left, y1: y, x2: W - pad.right, y2: y, class: "chart-grid-line" }));
     svg.appendChild(svgEl("text", { x: pad.left - 6, y: y + 3.5, "text-anchor": "end", class: "chart-axis-text" }, yFormatter(val)));
@@ -1592,7 +1653,7 @@ function renderWellbeingView(data) {
     getValue: (d) => d.hours,
     getLabel: (d) => d.date.slice(5),
     getColor: () => "var(--accent-battery)",
-    yFormatter: (v) => `${v.toFixed(v < 2 ? 1 : 0)}h`,
+    yFormatter: (v) => `${Number.isInteger(v) ? v : v.toFixed(1)}h`,
     formatTooltip: (d) => `${d.date}\n${formatDuration(d.active_s)}`,
     emptyText: "No screen time recorded in this range.",
   });
@@ -1605,7 +1666,8 @@ function renderWellbeingView(data) {
     items: wb.by_hour || [],
     getValue: (h) => h.minutes,
     getLabel: (h) => `${String(h.hour).padStart(2, "0")}h`,
-    getColor: (h) => (h.hour >= 23 || h.hour < 5 ? "var(--accent-mauve)" : "var(--accent-battery)"),
+    getColor: (h) => (h.hour >= 23 || h.hour < 6 ? "var(--accent-mauve)" : "var(--accent-battery)"),
+    yUnit: "minutes",
     yFormatter: (v) => `${Math.round(v)}m`,
     formatTooltip: (h) => `${formatHourRange(h.hour)}\n${Math.round(h.minutes)}m active`,
     emptyText: "No hourly activity recorded yet.",
@@ -1956,10 +2018,10 @@ function renderCombinedQuotaRunway(group) {
   }
 
   const nowTs = fc5?.now_ts || fcWk.now_ts;
-  const FIVE_H = 5 * 3600;
   const tStart = fc5 ? Math.min(fc5.window_start_ts, nowTs - 3 * 3600) : nowTs - 5 * 3600;
-  const tEnd = nowTs + 36 * 3600; // Next ~1.5 days (~40h total span)
-  const totalSpan = Math.max(3600, tEnd - tStart);
+  const maxResetTs = Math.max(fc5?.reset_ts || 0, fcWk?.reset_ts || 0);
+  const tEnd = Math.min(nowTs + 36 * 3600, maxResetTs);
+  const totalSpan = Math.max(1800, tEnd - tStart);
 
   const W = 900;
   const H = 215;
@@ -1970,9 +2032,9 @@ function renderCombinedQuotaRunway(group) {
   const xOf = (ts) => pad.left + Math.max(0, Math.min(1, (ts - tStart) / totalSpan)) * pw;
   const yOf = (pct) => pad.top + ((100 - Math.max(0, Math.min(100, pct))) / 100) * ph;
 
-  // Helpers to evaluate 5h and weekly % at any timestamp ts
+  // Helpers to evaluate 5h and weekly % at any timestamp ts (never projecting past reset)
   const eval5h = (ts) => {
-    if (!fc5) return null;
+    if (!fc5 || ts > fc5.reset_ts) return null;
     if (ts <= nowTs) {
       const pts = fc5.points || [];
       if (!pts.length) return fc5.remaining_pct;
@@ -1985,28 +2047,18 @@ function renderCombinedQuotaRunway(group) {
       }
       return fc5.remaining_pct;
     }
-    if (ts < fc5.reset_ts) {
-      const hrs = (ts - nowTs) / 3600;
-      return Math.max(0, fc5.remaining_pct - fc5.burn_pct_per_hr * hrs);
-    }
-    // Repeating 5-hour cycles after reset_ts
-    const sinceReset = ts - fc5.reset_ts;
-    const inCycleS = sinceReset % FIVE_H;
-    return Math.max(0, 100 - fc5.burn_pct_per_hr * (inCycleS / 3600));
+    const hrs = (ts - nowTs) / 3600;
+    return Math.max(0, fc5.remaining_pct - fc5.burn_pct_per_hr * hrs);
   };
 
   const evalWeekly = (ts) => {
-    if (!fcWk) return null;
+    if (!fcWk || ts > fcWk.reset_ts) return null;
     if (ts <= nowTs) {
       const hrsBack = (nowTs - ts) / 3600;
       return Math.min(100, fcWk.remaining_pct + fcWk.burn_pct_per_hr * hrsBack);
     }
-    if (ts < fcWk.reset_ts) {
-      const hrs = (ts - nowTs) / 3600;
-      return Math.max(0, fcWk.remaining_pct - fcWk.burn_pct_per_hr * hrs);
-    }
-    const hrsAfter = (ts - fcWk.reset_ts) / 3600;
-    return Math.max(0, 100 - fcWk.burn_pct_per_hr * hrsAfter);
+    const hrs = (ts - nowTs) / 3600;
+    return Math.max(0, fcWk.remaining_pct - fcWk.burn_pct_per_hr * hrs);
   };
 
   // Grid lines (0%, 25%, 50%, 75%, 100%)
@@ -2018,7 +2070,7 @@ function renderCombinedQuotaRunway(group) {
 
   // Vertical "Now" marker
   const nowX = xOf(nowTs);
-  const firstResetX = fc5 && fc5.reset_ts < tEnd ? xOf(fc5.reset_ts) : Infinity;
+  const firstResetX = fc5 && fc5.reset_ts <= tEnd ? xOf(fc5.reset_ts) : Infinity;
   const labelsClose = firstResetX - nowX < 85;
   svg.appendChild(svgEl("line", {
     x1: nowX, y1: pad.top, x2: nowX, y2: H - pad.bottom,
@@ -2031,27 +2083,20 @@ function renderCombinedQuotaRunway(group) {
     class: "chart-axis-text",
   }, "Now"));
 
-  // 1) Draw Weekly line (solid up to Now, dashed projected forward, vertical bump if weekly reset is in range)
+  // 1) Draw Weekly line (solid up to Now, dashed projected up to min(reset_ts, tEnd); nothing after reset)
   if (fcWk) {
     const wkPastD = `M${xOf(tStart).toFixed(1)},${yOf(evalWeekly(tStart)).toFixed(1)} L${nowX.toFixed(1)},${yOf(fcWk.remaining_pct).toFixed(1)}`;
     svg.appendChild(svgEl("path", {
       d: wkPastD, fill: "none", stroke: "var(--accent-mauve)", "stroke-width": 2.4, "stroke-linecap": "round",
     }));
 
-    const wkSegs = [];
-    if (fcWk.reset_ts <= tEnd) {
-      const preResetPct = Math.max(0, fcWk.remaining_pct - fcWk.burn_pct_per_hr * ((fcWk.reset_ts - nowTs) / 3600));
-      wkSegs.push(
-        `M${nowX.toFixed(1)},${yOf(fcWk.remaining_pct).toFixed(1)}`,
-        `L${xOf(fcWk.reset_ts).toFixed(1)},${yOf(preResetPct).toFixed(1)}`,
-        `L${xOf(fcWk.reset_ts).toFixed(1)},${yOf(100).toFixed(1)}`,
-        `L${xOf(tEnd).toFixed(1)},${yOf(evalWeekly(tEnd)).toFixed(1)}`
-      );
+    const wkEndTs = Math.min(fcWk.reset_ts, tEnd);
+    const wkSegs = [`M${nowX.toFixed(1)},${yOf(fcWk.remaining_pct).toFixed(1)}`];
+    if (fcWk.will_run_out && fcWk.runout_ts && fcWk.runout_ts < wkEndTs) {
+      wkSegs.push(`L${xOf(fcWk.runout_ts).toFixed(1)},${yOf(0).toFixed(1)}`);
+      wkSegs.push(`L${xOf(wkEndTs).toFixed(1)},${yOf(0).toFixed(1)}`);
     } else {
-      wkSegs.push(
-        `M${nowX.toFixed(1)},${yOf(fcWk.remaining_pct).toFixed(1)}`,
-        `L${xOf(tEnd).toFixed(1)},${yOf(evalWeekly(tEnd)).toFixed(1)}`
-      );
+      wkSegs.push(`L${xOf(wkEndTs).toFixed(1)},${yOf(evalWeekly(wkEndTs)).toFixed(1)}`);
     }
     svg.appendChild(svgEl("path", {
       d: wkSegs.join(" "), fill: "none", stroke: "var(--accent-mauve)",
@@ -2060,7 +2105,7 @@ function renderCombinedQuotaRunway(group) {
     svg.appendChild(svgEl("circle", { cx: nowX, cy: yOf(fcWk.remaining_pct), r: 4, fill: "var(--accent-mauve)" }));
   }
 
-  // 2) Draw 5-Hour sawtooth line (solid recorded up to Now, then repeating projected sawtooth with vertical 100% bumps)
+  // 2) Draw 5-Hour line (solid recorded up to Now, dashed projected up to reset_ts; nothing after reset)
   if (fc5) {
     const pts5 = fc5.points || [];
     if (pts5.length >= 2) {
@@ -2070,74 +2115,59 @@ function renderCombinedQuotaRunway(group) {
       }));
     }
 
-    const futureCmds = [`M${nowX.toFixed(1)},${yOf(fc5.remaining_pct).toFixed(1)}`];
-    // First segment: Now -> first reset_ts
     const firstEndTs = Math.min(fc5.reset_ts, tEnd);
+    const futureCmds = [`M${nowX.toFixed(1)},${yOf(fc5.remaining_pct).toFixed(1)}`];
+    let endPct5 = 0;
     if (fc5.will_run_out && fc5.runout_ts && fc5.runout_ts < firstEndTs) {
       futureCmds.push(`L${xOf(fc5.runout_ts).toFixed(1)},${yOf(0).toFixed(1)}`);
       futureCmds.push(`L${xOf(firstEndTs).toFixed(1)},${yOf(0).toFixed(1)}`);
+      endPct5 = 0;
     } else {
-      const pEnd = Math.max(0, fc5.remaining_pct - fc5.burn_pct_per_hr * ((firstEndTs - nowTs) / 3600));
-      futureCmds.push(`L${xOf(firstEndTs).toFixed(1)},${yOf(pEnd).toFixed(1)}`);
+      endPct5 = Math.max(0, fc5.remaining_pct - fc5.burn_pct_per_hr * ((firstEndTs - nowTs) / 3600));
+      futureCmds.push(`L${xOf(firstEndTs).toFixed(1)},${yOf(endPct5).toFixed(1)}`);
     }
 
-    // Repeating 5h reset bumps & cycles across the rest of the horizon
-    let cycleStart = fc5.reset_ts;
-    let resetCount = 0;
-    while (cycleStart < tEnd) {
-      const cx = xOf(cycleStart);
-      futureCmds.push(`L${cx.toFixed(1)},${yOf(100).toFixed(1)}`);
-      if (resetCount === 0) {
-        // Highlight the first upcoming reset clearly without colliding with "Now"
-        svg.appendChild(svgEl("circle", { cx, cy: yOf(100), r: 4, fill: "var(--accent-charge)" }));
-        svg.appendChild(svgEl("text", {
-          x: labelsClose ? cx + 6 : cx,
-          y: pad.top - 6,
-          "text-anchor": labelsClose ? "start" : "middle",
-          fill: "var(--accent-charge)", "font-size": 10.5, "font-weight": 700,
-        }, `Resets ${formatTime(cycleStart)}`));
-      } else {
-        svg.appendChild(svgEl("circle", { cx, cy: yOf(100), r: 2.5, fill: "var(--accent-battery)", opacity: 0.65 }));
-      }
-      resetCount++;
-
-      const cycleEnd = Math.min(cycleStart + FIVE_H, tEnd);
-      const cycleHrs = (cycleEnd - cycleStart) / 3600;
-      const drop = fc5.burn_pct_per_hr * cycleHrs;
-      if (drop >= 100 && fc5.burn_pct_per_hr > 0) {
-        const zeroTs = cycleStart + (100 / fc5.burn_pct_per_hr) * 3600;
-        futureCmds.push(`L${xOf(zeroTs).toFixed(1)},${yOf(0).toFixed(1)}`);
-        futureCmds.push(`L${xOf(cycleEnd).toFixed(1)},${yOf(0).toFixed(1)}`);
-      } else {
-        futureCmds.push(`L${xOf(cycleEnd).toFixed(1)},${yOf(Math.max(0, 100 - drop)).toFixed(1)}`);
-      }
-      cycleStart += FIVE_H;
-    }
-
+    const stroke5 = fc5.will_run_out ? "var(--accent-peach)" : "var(--accent-battery)";
     svg.appendChild(svgEl("path", {
       d: futureCmds.join(" "),
       fill: "none",
-      stroke: fc5.will_run_out ? "var(--accent-peach)" : "var(--accent-battery)",
+      stroke: stroke5,
       "stroke-width": 1.9,
       "stroke-dasharray": "5 4",
       "stroke-linejoin": "round",
       opacity: 0.88,
     }));
     svg.appendChild(svgEl("circle", { cx: nowX, cy: yOf(fc5.remaining_pct), r: 4.5, fill: "var(--accent-battery)" }));
+
+    // Mark the 5h reset boundary where the 5h line stops (no continuation after reset)
+    const resetX = xOf(firstEndTs);
+    const resetNearRight = W - pad.right - resetX < 75;
+    svg.appendChild(svgEl("line", {
+      x1: resetX, y1: pad.top, x2: resetX, y2: H - pad.bottom,
+      stroke: "var(--accent-charge)", "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0.45,
+    }));
+    svg.appendChild(svgEl("circle", { cx: resetX, cy: yOf(endPct5), r: 3.5, fill: stroke5 }));
+    svg.appendChild(svgEl("text", {
+      x: resetNearRight ? resetX : labelsClose ? resetX + 6 : resetX,
+      y: pad.top - 6,
+      "text-anchor": resetNearRight ? "end" : labelsClose ? "start" : "middle",
+      fill: "var(--accent-charge)", "font-size": 10.5, "font-weight": 700,
+    }, `Resets ${formatTime(fc5.reset_ts)}`));
   }
 
   // 3) Draw Weekly endpoint callout pill ON TOP of both lines so nothing cuts through the text
   if (fcWk) {
-    const wkEndPct = evalWeekly(tEnd);
+    const wkEndTs = Math.min(fcWk.reset_ts, tEnd);
+    const wkEndPct = evalWeekly(wkEndTs);
     const wkEndY = yOf(wkEndPct);
     const wkEndColor = fcWk.will_run_out ? "var(--accent-peach)" : "var(--accent-mauve)";
     const wkEndLabel = fcWk.will_run_out && fcWk.runout_ts
       ? `0% · ${formatSmartTime(fcWk.runout_ts, nowTs)}`
       : `${Math.round(fcWk.projected_end_pct)}% · ${formatSmartTime(fcWk.reset_ts, nowTs)}`;
-    const endX = xOf(tEnd);
+    const endX = xOf(wkEndTs);
     const pillW = Math.max(76, wkEndLabel.length * 6.5 + 16);
     const pillH = 20;
-    const pillX = endX - pillW - 9;
+    const pillX = Math.max(pad.left + 4, endX - pillW - 9);
     const pillY = Math.max(pad.top + 2, Math.min(H - pad.bottom - pillH - 2, wkEndY - pillH / 2));
 
     svg.appendChild(svgEl("rect", {
@@ -2162,13 +2192,21 @@ function renderCombinedQuotaRunway(group) {
     svg.appendChild(svgEl("circle", { cx: endX, cy: wkEndY, r: 4, fill: wkEndColor }));
   }
 
-  // X-axis ticks snapped to clean local 6-hour boundaries (00:00 shows date, 06/12/18 show HH:00)
+  // X-axis ticks snapped to clean local hour boundaries based on visible span
+  const tickStepH = totalSpan <= 8 * 3600 ? 1 : totalSpan <= 16 * 3600 ? 2 : 6;
   const startDt = new Date(tStart * 1000);
-  const firstTick = new Date(startDt.getFullYear(), startDt.getMonth(), startDt.getDate(), Math.ceil(startDt.getHours() / 6) * 6, 0, 0);
-  if (firstTick.getTime() / 1000 <= tStart + 1800) {
-    firstTick.setHours(firstTick.getHours() + 6);
+  const firstTick = new Date(
+    startDt.getFullYear(),
+    startDt.getMonth(),
+    startDt.getDate(),
+    Math.ceil(startDt.getHours() / tickStepH) * tickStepH,
+    0,
+    0
+  );
+  if (firstTick.getTime() / 1000 <= tStart + tickStepH * 600) {
+    firstTick.setHours(firstTick.getHours() + tickStepH);
   }
-  for (let d = new Date(firstTick); d.getTime() / 1000 < tEnd - 1800; d.setHours(d.getHours() + 6)) {
+  for (let d = new Date(firstTick); d.getTime() / 1000 < tEnd - tickStepH * 600; d.setHours(d.getHours() + tickStepH)) {
     const ts = Math.round(d.getTime() / 1000);
     const tx = xOf(ts);
     if (tx < pad.left + 20 || tx > W - pad.right - 20) continue;
@@ -2183,7 +2221,7 @@ function renderCombinedQuotaRunway(group) {
     }, label));
   }
 
-  // Interactive hover across the entire 40h window
+  // Interactive hover across the visible runway (stopping at reset)
   const hoverLine = svgEl("line", { x1: 0, y1: pad.top, x2: 0, y2: H - pad.bottom, class: "chart-hover-line", visibility: "hidden" });
   svg.appendChild(hoverLine);
   const overlay = svgEl("rect", { x: pad.left, y: pad.top, width: pw, height: ph, fill: "transparent" });
@@ -2217,19 +2255,25 @@ function renderCombinedQuotaRunway(group) {
   });
 
   // Concise pacing summary for both windows
+  const formatPaceWindow = (secs, fallback) => {
+    if (!secs) return fallback;
+    return `${Math.round(secs / 3600)}h pace`;
+  };
   const notes = [];
   if (fc5) {
+    const pace5 = formatPaceWindow(fc5.burn_window_s, "5h pace");
     notes.push(
       fc5.will_run_out && fc5.runout_ts
-        ? `5h · ${fc5.burn_pct_per_hr.toFixed(1)}%/hr → 0% ~${formatTime(fc5.runout_ts)} · ↻ ${formatTime(fc5.reset_ts)}`
-        : `5h · ${fc5.burn_pct_per_hr.toFixed(1)}%/hr → ~${Math.round(fc5.projected_end_pct)}% · ↻ ${formatTime(fc5.reset_ts)}`
+        ? `5h · ${fc5.burn_pct_per_hr.toFixed(1)}%/hr (${pace5}) → 0% ~${formatTime(fc5.runout_ts)} · ↻ ${formatTime(fc5.reset_ts)}`
+        : `5h · ${fc5.burn_pct_per_hr.toFixed(1)}%/hr (${pace5}) → ~${Math.round(fc5.projected_end_pct)}% · ↻ ${formatTime(fc5.reset_ts)}`
     );
   }
   if (fcWk) {
+    const paceWk = formatPaceWindow(fcWk.burn_window_s, "24h pace");
     notes.push(
       fcWk.will_run_out && fcWk.runout_ts
-        ? `7d · ${(fcWk.burn_pct_per_hr * 24).toFixed(1)}%/d → 0% ~${formatDateTime(fcWk.runout_ts)} · ↻ ${formatDateTime(fcWk.reset_ts)}`
-        : `7d · ${(fcWk.burn_pct_per_hr * 24).toFixed(1)}%/d → ~${Math.round(fcWk.projected_end_pct)}% · ↻ ${formatDateTime(fcWk.reset_ts)}`
+        ? `7d · ${(fcWk.burn_pct_per_hr * 24).toFixed(1)}%/d (${paceWk}) → 0% ~${formatDateTime(fcWk.runout_ts)} · ↻ ${formatDateTime(fcWk.reset_ts)}`
+        : `7d · ${(fcWk.burn_pct_per_hr * 24).toFixed(1)}%/d (${paceWk}) → ~${Math.round(fcWk.projected_end_pct)}% · ↻ ${formatDateTime(fcWk.reset_ts)}`
     );
   }
   for (const n of notes) {

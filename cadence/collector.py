@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Any
 
+from .ai_usage import fetch_agy_quota_cached
 from .sensors import get_clock_pair, get_upower_summary, read_battery_snapshot
 from .storage import BatteryStore
 from .system_info import read_hardware_info, read_system_snapshot
@@ -40,6 +41,7 @@ class BatteryCollector:
         self._latest_system: dict[str, Any] | None = None
         self._hardware_info: dict[str, Any] = {}
         self._last_system_sample_ts: float = 0.0
+        self._last_ai_quota_sample_ts: float = 0.0
         self._last_hardware_info_ts: float = 0.0
         self._upower_info: dict[str, Any] = {}
         self._last_upower_info_ts: float = 0.0
@@ -201,3 +203,11 @@ class BatteryCollector:
                 self.sample_once()
             except Exception:
                 log.exception("Failed to read/store battery sample")
+
+            now_m = time.monotonic()
+            if (now_m - self._last_ai_quota_sample_ts) >= 900.0:
+                self._last_ai_quota_sample_ts = now_m
+                try:
+                    fetch_agy_quota_cached(self.store, max_age_s=900)
+                except Exception:
+                    log.debug("AI quota background sample skipped", exc_info=True)

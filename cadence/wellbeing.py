@@ -79,19 +79,20 @@ def _accumulate_interval_buckets(
     daily_s: dict[str, int],
     hourly_s: list[int],
 ) -> int:
-    """Split an active interval across local day & hour boundaries; return late-night seconds."""
+    """Split an active interval across local day & hour boundaries; return late-night seconds (23:00–06:00)."""
     late_night_s = 0
     cur = start_ts
     while cur < end_ts:
         dt = datetime.fromtimestamp(cur)
-        next_hour = int(datetime(dt.year, dt.month, dt.day, dt.hour).timestamp()) + 3600
+        hour_start = int(dt.replace(minute=0, second=0, microsecond=0).timestamp())
+        next_hour = hour_start + 3600
         seg_end = min(end_ts, next_hour)
         seg_s = seg_end - cur
         if seg_s > 0:
             day_key = dt.strftime("%Y-%m-%d")
             daily_s[day_key] = daily_s.get(day_key, 0) + seg_s
             hourly_s[dt.hour] += seg_s
-            if dt.hour >= 23 or dt.hour < 5:
+            if dt.hour >= 23 or dt.hour < 6:
                 late_night_s += seg_s
         cur = seg_end
     return late_night_s

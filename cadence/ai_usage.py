@@ -268,6 +268,21 @@ WINDOW_SECONDS = {
     "weekly": 7 * 86400,
 }
 
+HISTORY_LOOKBACK_SECONDS = {
+    "5h": 24 * 3600,
+    "weekly": 14 * 86400,
+}
+
+RECENT_BURN_WINDOW_SECONDS = {
+    "5h": 5 * 3600,
+    "weekly": 24 * 3600,
+}
+
+MIN_COLD_ELAPSED_SECONDS = {
+    "5h": 1800,
+    "weekly": 4 * 3600,
+}
+
 # Published Global Vertex AI / AI Studio per-1M-token rates: (input, cache_read, output)
 MODEL_API_RATES_PER_1M: tuple[tuple[str, tuple[float, float, float]], ...] = (
     ("neon", (3.00, 0.15, 15.00)),
@@ -307,6 +322,101 @@ def estimate_turn_cost_usd(
     )
 
 
+def _interp_remaining(pts: list[tuple[int, float]], target_ts: int) -> float:
+    """Linearly interpolate remaining_pct at target_ts within sorted pts."""
+    if target_ts <= pts[0][0]:
+        return pts[0][1]
+    if target_ts >= pts[-1][0]:
+        return pts[-1][1]
+    for (t0, r0), (t1, r1) in zip(pts, pts[1:]):
+        if t0 <= target_ts <= t1:
+            if t1 == t0:
+                return r1
+            frac = (target_ts - t0) / (t1 - t0)
+            return r0 + frac * (r1 - r0)
+    return pts[-1][1]
+
+
+def _estimate_recent_burn_rate(
+    history: list[dict[str, Any]],
+    window_s: int,
+    reset_ts: int,
+    window_start_ts: int,
+    rem_pct: float,
+    now: int,
+    min_cold_s: int = 1800,
+    lookback_s: int = RECENT_BURN_WINDOW_SECONDS["5h"],
+) -> float:
+    """Estimate burn rate (%/hr) over the last `lookback_s` seconds across reset boundaries."""
+    cutoff = now - lookback_s
+    by_reset: dict[int, dict[int, float]] = {reset_ts: {window_start_ts: 100.0, now: rem_pct}}
+    untagged_prior: list[tuple[int, float]] = []
+
+    for h in history:
+        ts = int(h["ts"])
+        if ts > now:
+            continue
+        rem = max(0.0, min(100.0, float(h["remaining_pct"])))
+        h_reset = h.get("reset_ts")
+        if h_reset is not None:
+            seg_reset = int(h_reset)
+            seg_start = seg_reset - window_s
+            if seg_reset > reset_ts or ts < seg_start:
+                continue
+            bucket_pts = by_reset.setdefault(seg_reset, {seg_start: 100.0})
+            if seg_reset == reset_ts and ts == now:
+                continue
+            bucket_pts[ts] = rem
+        elif ts >= window_start_ts:
+            if ts != now:
+                by_reset[reset_ts][ts] = rem
+        else:
+            untagged_prior.append((ts, rem))
+
+    segments: list[list[tuple[int, float]]] = [
+        sorted(pts_map.items(), key=lambda item: item[0])
+        for pts_map in by_reset.values()
+    ]
+
+    if untagged_prior:
+        untagged_prior.sort(key=lambda item: item[0])
+        cur_seg: list[tuple[int, float]] = []
+        for ts, rem in untagged_prior:
+            if cur_seg and rem > cur_seg[-1][1] + 1.0:
+                segments.append(cur_seg)
+                cur_seg = [(ts, rem)]
+            else:
+                cur_seg.append((ts, rem))
+        if cur_seg:
+            segments.append(cur_seg)
+
+    total_used = 0.0
+    total_elapsed_s = 0
+
+    for pts in segments:
+        if len(pts) < 2 or pts[-1][0] <= cutoff or pts[0][0] >= now:
+            continue
+        clipped: list[tuple[int, float]] = []
+        if pts[0][0] < cutoff:
+            clipped.append((cutoff, _interp_remaining(pts, cutoff)))
+        for ts, rem in pts:
+            if cutoff <= ts <= now and (not clipped or ts > clipped[-1][0]):
+                clipped.append((ts, rem))
+        if pts[-1][0] > now and (not clipped or clipped[-1][0] < now):
+            clipped.append((now, _interp_remaining(pts, now)))
+
+        for (t0, r0), (t1, r1) in zip(clipped, clipped[1:]):
+            dt = t1 - t0
+            if dt > 0:
+                total_used += max(0.0, r0 - r1)
+                total_elapsed_s += dt
+
+    if total_elapsed_s <= 0 or total_used <= 0.0:
+        return 0.0
+    effective_elapsed_s = max(min_cold_s, total_elapsed_s)
+    return round(total_used / (effective_elapsed_s / 3600.0), 2)
+
+
 def compute_quota_forecast(
     bucket: dict[str, Any],
     history: list[dict[str, Any]],
@@ -328,11 +438,15 @@ def compute_quota_forecast(
     if reset_ts <= now:
         return None
 
-    elapsed_s = max(60, now - window_start_ts)
     time_left_s = max(0, reset_ts - now)
-    used_pct = max(0.0, 100.0 - rem_pct)
 
-    # Filter recorded history to the current reset window
+    # Filter recorded history to the current reset window (and recent prior tail for 5h plot)
+    plot_start_ts = min(window_start_ts, now - 3 * 3600) if window == "5h" else window_start_ts
+    prior_pts = [
+        {"ts": int(h["ts"]), "remaining_pct": round(float(h["remaining_pct"]), 1)}
+        for h in history
+        if plot_start_ts <= int(h["ts"]) < window_start_ts
+    ]
     pts = [
         {"ts": int(h["ts"]), "remaining_pct": round(float(h["remaining_pct"]), 1)}
         for h in history
@@ -341,14 +455,30 @@ def compute_quota_forecast(
     if not pts or pts[-1]["ts"] < now - 30:
         pts.append({"ts": now, "remaining_pct": round(rem_pct, 1)})
 
-    # Anchor start of window at 100% if earliest sample is after window start
-    series = [{"ts": window_start_ts, "remaining_pct": 100.0}]
+    # Build plotted series: include recent prior-window points + reset jump to 100% if available
+    series: list[dict[str, Any]] = []
+    if prior_pts:
+        series.extend(prior_pts)
+        series.append({"ts": window_start_ts, "remaining_pct": prior_pts[-1]["remaining_pct"]})
+    series.append({"ts": window_start_ts, "remaining_pct": 100.0})
     for p in pts:
         if p["ts"] > window_start_ts:
             series.append(p)
 
-    # Compute burn rate (% per hour): use window-average pace (stable even on first snapshot)
-    burn_pct_per_hr = round(used_pct / (elapsed_s / 3600.0), 2) if used_pct > 0 else 0.0
+    # Compute burn rate (% per hour) over a window-appropriate lookback
+    # (5h for the 5h bucket, 24h for the weekly bucket) so short breaks or overnight idle don't zero it out
+    burn_window_s = RECENT_BURN_WINDOW_SECONDS.get(window, 5 * 3600)
+    min_cold_s = MIN_COLD_ELAPSED_SECONDS.get(window, 1800)
+    burn_pct_per_hr = _estimate_recent_burn_rate(
+        history,
+        window_s,
+        reset_ts,
+        window_start_ts,
+        rem_pct,
+        now,
+        min_cold_s=min_cold_s,
+        lookback_s=burn_window_s,
+    )
     even_pace_pct = round((time_left_s / window_s) * 100.0, 1)
 
     if burn_pct_per_hr <= 0.01:
@@ -369,10 +499,10 @@ def compute_quota_forecast(
         "window_start_ts": window_start_ts,
         "now_ts": now,
         "reset_ts": reset_ts,
-        "post_reset_ts": reset_ts + max(900, int(window_s * 0.16)),
         "remaining_pct": round(rem_pct, 1),
         "even_pace_pct": even_pace_pct,
         "burn_pct_per_hr": burn_pct_per_hr,
+        "burn_window_s": burn_window_s,
         "projected_end_pct": projected_end_pct,
         "runout_ts": runout_ts,
         "will_run_out": runout_ts is not None,
@@ -584,7 +714,11 @@ def compute_ai_usage_analytics(
             for b in g.get("buckets") or []:
                 win = str(b.get("window") or "")
                 win_s = WINDOW_SECONDS.get(win)
-                since_q = (int(b["reset_ts"]) - win_s) if (win_s and b.get("reset_ts")) else None
+                lookback_s = HISTORY_LOOKBACK_SECONDS.get(win, win_s or 0)
+                if win_s and b.get("reset_ts"):
+                    since_q = min(int(b["reset_ts"]) - win_s, now_ts - lookback_s)
+                else:
+                    since_q = None
                 hist = store.get_ai_quota_samples(gname, win, since_ts=since_q) if win_s else []
                 b["forecast"] = compute_quota_forecast(b, hist, now_ts=now_ts)
 

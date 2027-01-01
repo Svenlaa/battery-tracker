@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 from cadence.ai_usage import (
@@ -42,6 +43,31 @@ class WellbeingTests(unittest.TestCase):
             self.assertEqual(res["longest_session_s"], 3600)
             self.assertEqual(len(res["recent_blocks"]), 2)
             self.assertTrue(res["recent_blocks"][0]["ongoing"])
+
+    def test_late_night_window_2300_to_0600(self) -> None:
+        def ts(day: int, hour: int, minute: int = 0) -> int:
+            return int(datetime(2027, 1, day, hour, minute).timestamp())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hist = Path(tmp) / "session-active-history.json"
+            events = [
+                # 22:30–23:10 (10m late night: 23:00–23:10)
+                {"oldState": 0, "newState": 1, "wallTimeSecs": ts(1, 22, 30)},
+                {"oldState": 1, "newState": 0, "wallTimeSecs": ts(1, 23, 10)},
+                # 05:30–06:30 (30m late night: 05:30–06:00)
+                {"oldState": 0, "newState": 1, "wallTimeSecs": ts(2, 5, 30)},
+                {"oldState": 1, "newState": 0, "wallTimeSecs": ts(2, 6, 30)},
+            ]
+            hist.write_text(json.dumps(events), encoding="utf-8")
+
+            res = compute_wellbeing_analytics(
+                since_ts=ts(1, 22, 0),
+                now_ts=ts(2, 7, 0),
+                history_path=hist,
+            )
+            self.assertTrue(res["available"])
+            self.assertEqual(res["total_s"], (40 + 60) * 60)
+            self.assertEqual(res["late_night_s"], (10 + 30) * 60)
 
 
 class AntigravityAIUsageTests(unittest.TestCase):
@@ -151,6 +177,83 @@ class AntigravityAIUsageTests(unittest.TestCase):
         self.assertFalse(fc_calm["will_run_out"])
         self.assertIsNone(fc_calm["runout_ts"])
         self.assertAlmostEqual(fc_calm["projected_end_pct"], 50.0, places=0)
+
+    def test_quota_forecast_blends_prior_history_after_reset(self) -> None:
+        # Just reset 4 minutes ago, 1.4% used (raw pace would be ~21%/hr -> false runout)
+        window_start = 1798827065
+        now = window_start + 243
+        reset_ts = window_start + 5 * 3600
+        prev_reset_ts = window_start
+
+        bucket = {
+            "window": "5h",
+            "remaining_pct": 98.6,
+            "reset_ts": reset_ts,
+        }
+        # Prior 5h window used 51.8% over 4.56h (~11.35%/hr)
+        prior_history = [
+            {"ts": prev_reset_ts - 7000, "remaining_pct": 66.4, "reset_ts": prev_reset_ts},
+            {"ts": prev_reset_ts - 1575, "remaining_pct": 48.2, "reset_ts": prev_reset_ts},
+            {"ts": now, "remaining_pct": 98.6, "reset_ts": reset_ts},
+        ]
+
+        fc = compute_quota_forecast(bucket, prior_history, now_ts=now)
+        self.assertIsNotNone(fc)
+        assert fc is not None
+        self.assertFalse(fc["will_run_out"])
+        self.assertGreater(fc["burn_pct_per_hr"], 10.0)
+        self.assertLess(fc["burn_pct_per_hr"], 14.0)
+        self.assertGreater(fc["projected_end_pct"], 30.0)
+        # Plotted points include prior-window tail before reset jump
+        self.assertTrue(any(p["ts"] < window_start for p in fc["points"]))
+
+        # Cold start (no prior history) should also damp the 4-minute spike
+        fc_cold = compute_quota_forecast(bucket, [], now_ts=now)
+        self.assertIsNotNone(fc_cold)
+        assert fc_cold is not None
+        self.assertFalse(fc_cold["will_run_out"])
+        self.assertLess(fc_cold["burn_pct_per_hr"], 5.0)
+
+    def test_quota_forecast_survives_run_and_overnight_idle(self) -> None:
+        now = 1798830000
+        reset_5h = now + 2 * 3600  # 3h elapsed, 2h remaining in 5h window
+
+        # Heavy 66% burn in first 1.5h, then idle for 1.5h (e.g. a run) -> 5h lookback still sees 22%/hr -> runs out
+        after_run_bucket = {"window": "5h", "remaining_pct": 34.0, "reset_ts": reset_5h}
+        after_run_history = [
+            {"ts": now - 9000, "remaining_pct": 67.0, "reset_ts": reset_5h},
+            {"ts": now - 5400, "remaining_pct": 34.0, "reset_ts": reset_5h},
+            {"ts": now - 1800, "remaining_pct": 34.0, "reset_ts": reset_5h},
+        ]
+        fc_5h = compute_quota_forecast(after_run_bucket, after_run_history, now_ts=now)
+        self.assertIsNotNone(fc_5h)
+        assert fc_5h is not None
+        self.assertEqual(fc_5h["burn_window_s"], 5 * 3600)
+        self.assertAlmostEqual(fc_5h["burn_pct_per_hr"], 22.0, places=1)
+        self.assertTrue(fc_5h["will_run_out"])
+        self.assertEqual(fc_5h["projected_end_pct"], 0.0)
+        self.assertIsNotNone(fc_5h["runout_ts"])
+        self.assertLess(fc_5h["runout_ts"], reset_5h)
+
+        # Weekly bucket: 3 days elapsed, 4 days left, 50% remaining.
+        # Burned 24% during daytime, then idle 10h overnight -> 24h lookback still sees 24%/day -> runs out before reset
+        reset_wk = now + 4 * 86400
+        overnight_wk_bucket = {"window": "weekly", "remaining_pct": 50.0, "reset_ts": reset_wk}
+        overnight_wk_history = [
+            {"ts": now - 30 * 3600, "remaining_pct": 74.0, "reset_ts": reset_wk},
+            {"ts": now - 24 * 3600, "remaining_pct": 74.0, "reset_ts": reset_wk},
+            {"ts": now - 10 * 3600, "remaining_pct": 50.0, "reset_ts": reset_wk},
+            {"ts": now - 2 * 3600, "remaining_pct": 50.0, "reset_ts": reset_wk},
+        ]
+        fc_wk = compute_quota_forecast(overnight_wk_bucket, overnight_wk_history, now_ts=now)
+        self.assertIsNotNone(fc_wk)
+        assert fc_wk is not None
+        self.assertEqual(fc_wk["burn_window_s"], 24 * 3600)
+        self.assertAlmostEqual(fc_wk["burn_pct_per_hr"] * 24.0, 24.0, places=1)
+        self.assertTrue(fc_wk["will_run_out"])
+        self.assertEqual(fc_wk["projected_end_pct"], 0.0)
+        self.assertIsNotNone(fc_wk["runout_ts"])
+        self.assertLess(fc_wk["runout_ts"], reset_wk)
 
 
 if __name__ == "__main__":
