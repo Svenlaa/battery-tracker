@@ -72,6 +72,38 @@ CREATE TABLE IF NOT EXISTS system_events (
 
 CREATE INDEX IF NOT EXISTS idx_system_events_ts ON system_events(ts);
 
+CREATE TABLE IF NOT EXISTS ai_file_cache (
+    conversation_id TEXT PRIMARY KEY,
+    mtime_ns INTEGER NOT NULL,
+    file_size INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    model TEXT,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    tool_names TEXT NOT NULL DEFAULT '',
+    tool_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_turns_ts ON ai_turns(ts);
+CREATE INDEX IF NOT EXISTS idx_ai_turns_conv ON ai_turns(conversation_id);
+
+CREATE TABLE IF NOT EXISTS ai_quota_samples (
+    ts INTEGER NOT NULL,
+    group_name TEXT NOT NULL,
+    window TEXT NOT NULL,
+    remaining_pct REAL NOT NULL,
+    reset_ts INTEGER,
+    PRIMARY KEY (ts, group_name, window)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_quota_ts ON ai_quota_samples(ts);
 """
 
 
@@ -336,6 +368,112 @@ class BatteryStore:
             recorded.append("reboot")
 
         return recorded
+
+    def get_ai_file_cache(self) -> dict[str, tuple[int, int]]:
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT conversation_id, mtime_ns, file_size FROM ai_file_cache"
+            ).fetchall()
+            return {
+                str(r["conversation_id"]): (int(r["mtime_ns"]), int(r["file_size"]))
+                for r in rows
+            }
+
+    def replace_ai_turns_for_conversation(
+        self,
+        conversation_id: str,
+        mtime_ns: int,
+        file_size: int,
+        turns: Iterable[dict[str, Any]],
+    ) -> None:
+        rows = [
+            (
+                conversation_id,
+                int(t["ts"]),
+                str(t["kind"]),
+                t.get("model"),
+                int(t.get("input_tokens") or 0),
+                int(t.get("output_tokens") or 0),
+                int(t.get("cache_read_tokens") or 0),
+                str(t.get("tool_names") or ""),
+                int(t.get("tool_count") or 0),
+            )
+            for t in turns
+        ]
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM ai_turns WHERE conversation_id = ?", (conversation_id,))
+            if rows:
+                conn.executemany(
+                    """
+                    INSERT INTO ai_turns (
+                        conversation_id, ts, kind, model,
+                        input_tokens, output_tokens, cache_read_tokens,
+                        tool_names, tool_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO ai_file_cache (conversation_id, mtime_ns, file_size)
+                VALUES (?, ?, ?)
+                """,
+                (conversation_id, int(mtime_ns), int(file_size)),
+            )
+
+    def get_ai_turns(self, since_ts: int | None = None) -> list[dict[str, Any]]:
+        if since_ts is not None:
+            query = "SELECT * FROM ai_turns WHERE ts >= ? ORDER BY ts ASC"
+            params: tuple[Any, ...] = (int(since_ts),)
+        else:
+            query = "SELECT * FROM ai_turns ORDER BY ts ASC"
+            params = ()
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [dict(r) for r in rows]
+
+    def insert_ai_quota_samples(self, ts: int, groups: list[dict[str, Any]]) -> None:
+        rows = []
+        for g in groups:
+            gname = str(g.get("name") or "")
+            for b in g.get("buckets") or []:
+                pct = b.get("remaining_pct")
+                win = str(b.get("window") or "")
+                if pct is None or not gname or not win:
+                    continue
+                rows.append((int(ts), gname, win, float(pct), b.get("reset_ts")))
+        if not rows:
+            return
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO ai_quota_samples (ts, group_name, window, remaining_pct, reset_ts)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+
+    def get_ai_quota_samples(
+        self,
+        group_name: str,
+        window: str,
+        since_ts: int | None = None,
+    ) -> list[dict[str, Any]]:
+        if since_ts is not None:
+            query = (
+                "SELECT ts, remaining_pct, reset_ts FROM ai_quota_samples "
+                "WHERE group_name = ? AND window = ? AND ts >= ? ORDER BY ts ASC"
+            )
+            params: tuple[Any, ...] = (group_name, window, int(since_ts))
+        else:
+            query = (
+                "SELECT ts, remaining_pct, reset_ts FROM ai_quota_samples "
+                "WHERE group_name = ? AND window = ? ORDER BY ts ASC"
+            )
+            params = (group_name, window)
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [dict(r) for r in rows]
 
     def get_stats(self) -> dict[str, Any]:
         with self._lock, closing(self._connect()) as conn:
