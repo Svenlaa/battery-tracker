@@ -10,7 +10,7 @@
         localStorage.getItem("color-scheme") ?? "light dark";
     } catch (_) {}
   </script>
-  <title>Battery Tracker</title>
+  <title>Cadence</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -18,18 +18,41 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <svg class="brand-icon" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true">
-          <rect x="4" y="9" width="19" height="14" rx="3.5" fill="none" stroke="currentColor" stroke-width="2.4"/>
-          <rect x="25" y="13" width="3" height="6" rx="1.2" fill="currentColor"/>
-          <path d="M14.5 11.8l-3.4 4.8h2.8l-1.1 3.7 3.9-5.3h-2.8z" fill="currentColor"/>
-        </svg>
-        <span class="brand-title">Battery Tracker</span>
+        <span class="brand-icon" aria-hidden="true">🌊</span>
+        <span class="brand-title">Cadence</span>
       </div>
 
       <nav class="view-nav" role="tablist" aria-label="Dashboard views">
-        <button type="button" role="tab" id="nav-overview" aria-selected="true" tabindex="0" data-view="overview">Overview</button>
-        <button type="button" role="tab" id="nav-charging" aria-selected="false" tabindex="-1" data-view="charging">Charging</button>
-        <button type="button" role="tab" id="nav-sessions" aria-selected="false" tabindex="-1" data-view="sessions">Sessions</button>
+        <button type="button" role="tab" id="nav-overview" aria-selected="true" tabindex="0" data-view="overview">
+          <svg class="tab-icon" viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+            <rect x="3" y="3" width="6" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+            <rect x="11" y="3" width="6" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+            <rect x="3" y="11" width="6" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+            <rect x="11" y="11" width="6" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+          </svg>
+          <span>Overview</span>
+        </button>
+        <button type="button" role="tab" id="nav-ai" aria-selected="false" tabindex="-1" data-view="ai">
+          <svg class="tab-icon" viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+            <path d="M10 2.5 11.9 7.8 17.5 10l-5.6 2.2L10 17.5l-1.9-5.3L2.5 10l5.6-2.2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+          </svg>
+          <span>AI Usage</span>
+        </button>
+        <button type="button" role="tab" id="nav-battery" aria-selected="false" tabindex="-1" data-view="battery">
+          <svg class="tab-icon" viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+            <rect x="2" y="5.5" width="13.5" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/>
+            <path d="M17.5 8.2v3.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            <path d="M9.4 7.5 7.4 10h2l-.7 2.5 2.4-2.8h-2z" fill="currentColor"/>
+          </svg>
+          <span>Battery</span>
+        </button>
+        <button type="button" role="tab" id="nav-wellbeing" aria-selected="false" tabindex="-1" data-view="wellbeing">
+          <svg class="tab-icon" viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+            <circle cx="10" cy="10" r="6.8" fill="none" stroke="currentColor" stroke-width="1.7"/>
+            <path d="M10 6.3v3.9l2.6 1.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Wellbeing</span>
+        </button>
       </nav>
 
       <div class="topbar-right">
@@ -56,7 +79,7 @@
           <button type="button" id="btn-refresh" class="menu-item">Refresh data</button>
           <hr class="menu-sep">
           <button type="button" id="btn-export-csv" class="menu-item">Export CSV</button>
-          <a id="btn-export-json" class="menu-item" href="/data/dashboard-7d.json" download="battery-tracker-7d.json">Export JSON</a>
+          <a id="btn-export-json" class="menu-item" href="/data/dashboard-7d.json" download="cadence-7d.json">Export JSON</a>
           <hr class="menu-sep">
           <div id="menu-db-info" class="menu-meta tabular">—</div>
         </div>
@@ -68,15 +91,30 @@
     <!-- VIEW 1: OVERVIEW -->
     <div role="tabpanel" id="view-overview" aria-labelledby="nav-overview">
       <div class="view-stack">
-        <!-- Two calm answer cards: Battery Life & Charging -->
-        <section class="answer-grid" aria-label="Battery life and charging overview">
-          <article class="answer-card">
+        <!-- Three calm answer cards: Antigravity AI, Battery, Screen Time -->
+        <section class="metrics-strip" aria-label="Overview">
+          <article class="answer-card answer-card-link" role="button" tabindex="0" data-jump-view="ai">
+            <div class="answer-eyebrow">
+              <svg class="eyebrow-icon icon-mauve" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+                <path d="M10 2.5 11.9 7.8 17.5 10l-5.6 2.2L10 17.5l-1.9-5.3L2.5 10l5.6-2.2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+              </svg>
+              <span>Antigravity AI</span>
+            </div>
+            <div class="answer-hero-row">
+              <span id="ov-ai-tokens" class="answer-value tabular">—</span>
+              <span id="ov-ai-unit" class="answer-unit tabular"></span>
+            </div>
+            <div id="ov-ai-sub" class="answer-meta tabular">—</div>
+          </article>
+
+          <article class="answer-card answer-card-link" role="button" tabindex="0" data-jump-view="battery">
             <div class="answer-eyebrow">
               <svg class="eyebrow-icon icon-battery" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
-                <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/>
-                <path d="M7 16.5h6M10 14v2.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+                <rect x="2" y="5.5" width="13.5" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/>
+                <path d="M17.5 8.2v3.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                <path d="M9.4 7.5 7.4 10h2l-.7 2.5 2.4-2.8h-2z" fill="currentColor"/>
               </svg>
-              <span>Battery Life</span>
+              <span>Battery</span>
             </div>
             <div class="answer-hero-row">
               <span id="ov-battery-main" class="answer-value tabular">—</span>
@@ -85,18 +123,19 @@
             <div id="ov-battery-meta" class="answer-meta tabular"></div>
           </article>
 
-          <article class="answer-card">
+          <article class="answer-card answer-card-link" role="button" tabindex="0" data-jump-view="wellbeing">
             <div class="answer-eyebrow">
               <svg class="eyebrow-icon icon-charge" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
-                <path d="M11.2 2.5L4.8 11h4.6l-.6 6.5 6.4-8.5h-4.6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                <circle cx="10" cy="10" r="6.8" fill="none" stroke="currentColor" stroke-width="1.7"/>
+                <path d="M10 6.3v3.9l2.6 1.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
-              <span>Charging</span>
+              <span>Screen Time</span>
             </div>
             <div class="answer-hero-row">
-              <span id="ov-charge-main" class="answer-value tabular">—</span>
-              <span id="ov-charge-unit" class="answer-unit tabular"></span>
+              <span id="ov-wb-today" class="answer-value tabular">—</span>
+              <span class="answer-unit">today</span>
             </div>
-            <div id="ov-charge-meta" class="answer-meta tabular"></div>
+            <div id="ov-wb-sub" class="answer-meta tabular">—</div>
           </article>
         </section>
 
@@ -104,108 +143,49 @@
         <section class="panel" aria-labelledby="timeline-heading">
           <div class="panel-header">
             <h1 id="timeline-heading" class="panel-title">Battery History</h1>
-            <div class="panel-controls">
-              <label class="toggle-chip">
-                <input type="checkbox" id="toggle-power">
-                <span>Show watts</span>
-              </label>
-            </div>
           </div>
           <div class="chart-container" id="timeline-wrap">
-            <svg id="timeline-svg" class="chart-svg" viewBox="0 0 900 245" preserveAspectRatio="none" role="img" aria-label="Battery level history"></svg>
+            <svg id="timeline-svg" class="chart-svg" viewBox="0 0 900 245" role="img" aria-label="Battery level history"></svg>
             <div id="timeline-tooltip" class="chart-tooltip" hidden></div>
           </div>
         </section>
-
-        <!-- Recent Sessions Preview -->
-        <section class="panel" aria-labelledby="recent-heading">
-          <div class="panel-header">
-            <h2 id="recent-heading" class="panel-title">Recent Sessions</h2>
-            <button type="button" id="btn-see-all" class="link-btn">View all →</button>
-          </div>
-          <div id="recent-sessions-list" class="session-list"></div>
-        </section>
       </div>
     </div>
 
-    <!-- VIEW 2: CHARGING -->
-    <div role="tabpanel" id="view-charging" aria-labelledby="nav-charging" hidden="until-found">
-      <div class="view-stack">
-        <section class="metrics-strip" aria-label="Charging summary">
-          <div class="metric-card">
-            <div class="stat-label">Average speed</div>
-            <div id="chg-avg-w" class="stat-value tabular">—</div>
-            <div id="chg-avg-sub" class="stat-sub tabular">—</div>
-          </div>
-          <div class="metric-card">
-            <div class="stat-label">Typical window</div>
-            <div id="chg-range" class="stat-value tabular">—</div>
-            <div id="chg-range-sub" class="stat-sub tabular">—</div>
-          </div>
-          <div class="metric-card">
-            <div class="stat-label">Most common hour</div>
-            <div id="chg-peak-hour" class="stat-value tabular">—</div>
-            <div id="chg-count-sub" class="stat-sub tabular">—</div>
-          </div>
-        </section>
-
-        <section class="two-col-grid" aria-label="Charging charts">
-          <article class="panel">
-            <div class="panel-header">
-              <div>
-                <h2 class="panel-title">When I Charge</h2>
-                <p class="panel-subtitle">By local hour of day</p>
-              </div>
-              <div class="legend">
-                <span class="legend-item"><i class="swatch swatch-charge"></i>Awake</span>
-                <span class="legend-item"><i class="swatch swatch-mauve"></i>Asleep</span>
-              </div>
-            </div>
-            <div class="chart-container chart-compact" id="habits-wrap">
-              <svg id="habits-svg" class="chart-svg" viewBox="0 0 430 190" role="img" aria-label="Charging by hour of day"></svg>
-              <div id="habits-tooltip" class="chart-tooltip" hidden></div>
-            </div>
-          </article>
-
-          <article class="panel">
-            <div class="panel-header">
-              <div>
-                <h2 class="panel-title">Charge Speed by Level</h2>
-                <p class="panel-subtitle">Average &amp; peak watts</p>
-              </div>
-            </div>
-            <div class="chart-container chart-compact" id="speed-wrap">
-              <svg id="speed-svg" class="chart-svg" viewBox="0 0 430 190" role="img" aria-label="Charging speed by battery level"></svg>
-              <div id="speed-tooltip" class="chart-tooltip" hidden></div>
-            </div>
-          </article>
-        </section>
-
-        <section class="panel" aria-labelledby="charging-list-heading">
-          <div class="panel-header">
-            <h2 id="charging-list-heading" class="panel-title">Charging Sessions</h2>
-          </div>
-          <div id="charging-sessions-mount"></div>
-        </section>
-      </div>
-    </div>
-
-    <!-- VIEW 3: SESSIONS -->
-    <div role="tabpanel" id="view-sessions" aria-labelledby="nav-sessions" hidden="until-found">
+    <!-- VIEW 2: BATTERY (Endurance & Sessions) -->
+    <div role="tabpanel" id="view-battery" aria-labelledby="nav-battery" hidden="until-found">
       <div class="view-stack">
         <section class="metrics-strip" aria-label="Battery endurance summary">
           <div class="metric-card">
-            <div class="stat-label">Healthy range (80→20%)</div>
+            <div class="stat-label stat-label-icon">
+              <svg class="card-icon icon-battery" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <rect x="2" y="5.5" width="13.5" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                <rect x="4.5" y="8" width="8.5" height="4" rx="0.8" fill="currentColor"/>
+                <path d="M17.5 8.2v3.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+              <span>Healthy (80→20%)</span>
+            </div>
             <div id="hist-usable-life" class="stat-value tabular">—</div>
             <div id="hist-full-life" class="stat-sub tabular">—</div>
           </div>
           <div class="metric-card">
-            <div class="stat-label">In practice (per run)</div>
+            <div class="stat-label stat-label-icon">
+              <svg class="card-icon icon-charge" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <circle cx="10" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                <path d="M10 7v3.8l2.5 1.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Avg run</span>
+            </div>
             <div id="hist-avg-run" class="stat-value tabular">—</div>
             <div id="hist-longest-run" class="stat-sub tabular">—</div>
           </div>
           <div class="metric-card">
-            <div class="stat-label">Sleep drain</div>
+            <div class="stat-label stat-label-icon">
+              <svg class="card-icon icon-mauve" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <path d="M15.8 12.2A6.2 6.2 0 0 1 7.8 4.2a6.4 6.4 0 1 0 8 8Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+              </svg>
+              <span>Sleep drain</span>
+            </div>
             <div id="hist-sleep-drain" class="stat-value tabular">—</div>
             <div id="hist-avg-draw" class="stat-sub tabular">—</div>
           </div>
@@ -213,14 +193,248 @@
 
         <section class="panel" aria-labelledby="sessions-list-heading">
           <div class="panel-header">
-            <h2 id="sessions-list-heading" class="panel-title" tabindex="-1">All Sessions</h2>
+            <h2 id="sessions-list-heading" class="panel-title" tabindex="-1">Sessions</h2>
             <div class="filter-pills" role="group" aria-label="Filter sessions">
               <button type="button" class="filter-pill" data-filter="all" aria-pressed="true">All <span id="count-all" class="pill-num tabular">0</span></button>
-              <button type="button" class="filter-pill" data-filter="discharge" aria-pressed="false">On Battery <span id="count-discharge" class="pill-num tabular">0</span></button>
+              <button type="button" class="filter-pill" data-filter="discharge" aria-pressed="false">Battery <span id="count-discharge" class="pill-num tabular">0</span></button>
               <button type="button" class="filter-pill" data-filter="charge" aria-pressed="false">Charging <span id="count-charge" class="pill-num tabular">0</span></button>
             </div>
           </div>
           <div id="sessions-table-mount"></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- VIEW 3: WELLBEING (Digital Wellbeing & Screen Time) -->
+    <div role="tabpanel" id="view-wellbeing" aria-labelledby="nav-wellbeing" hidden="until-found">
+      <div class="view-stack">
+        <section class="metrics-strip" aria-label="Screen time summary">
+          <div class="metric-card">
+            <div class="stat-label stat-label-icon">
+              <svg class="card-icon icon-battery" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <circle cx="10" cy="10" r="6.8" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                <path d="M10 6.3v3.9l2.6 1.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Today</span>
+            </div>
+            <div id="wb-today" class="stat-value tabular">—</div>
+            <div id="wb-daily-avg" class="stat-sub tabular">—</div>
+          </div>
+          <div class="metric-card">
+            <div class="stat-label stat-label-icon">
+              <svg class="card-icon icon-charge" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <rect x="3" y="4" width="14" height="4.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                <rect x="3" y="11.5" width="14" height="4.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.6"/>
+              </svg>
+              <span>Focus blocks</span>
+            </div>
+            <div id="wb-sessions" class="stat-value tabular">—</div>
+            <div id="wb-longest" class="stat-sub tabular">—</div>
+          </div>
+          <div class="metric-card">
+            <div class="stat-label stat-label-icon">
+              <svg class="card-icon icon-mauve" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <path d="M15.8 12.2A6.2 6.2 0 0 1 7.8 4.2a6.4 6.4 0 1 0 8 8Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+              </svg>
+              <span>Late night (23–05h)</span>
+            </div>
+            <div id="wb-late" class="stat-value tabular">—</div>
+            <div id="wb-peak-hour" class="stat-sub tabular">—</div>
+          </div>
+        </section>
+
+        <section class="two-col-grid" aria-label="Screen time charts">
+          <article class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Daily Screen Time</h2>
+                <p class="panel-subtitle">Unlocked hrs / day</p>
+              </div>
+            </div>
+            <div class="chart-container chart-compact" id="wb-daily-wrap">
+              <svg id="wb-daily-svg" class="chart-svg" viewBox="0 0 430 190" role="img" aria-label="Daily screen time"></svg>
+              <div id="wb-daily-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Activity by Hour</h2>
+                <p class="panel-subtitle">Min / hour</p>
+              </div>
+              <div class="legend">
+                <span class="legend-item"><i class="swatch swatch-battery"></i>Day</span>
+                <span class="legend-item"><i class="swatch swatch-mauve"></i>Night</span>
+              </div>
+            </div>
+            <div class="chart-container chart-compact" id="wb-hour-wrap">
+              <svg id="wb-hour-svg" class="chart-svg" viewBox="0 0 430 190" role="img" aria-label="Screen time by hour of day"></svg>
+              <div id="wb-hour-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+          </article>
+        </section>
+
+        <section class="panel" aria-labelledby="wb-blocks-heading">
+          <div class="panel-header">
+            <div>
+              <h2 id="wb-blocks-heading" class="panel-title">Recent Sessions</h2>
+              <p class="panel-subtitle" title="Read directly from GNOME Shell session-active-history.json with 0% extra polling">GNOME Shell history</p>
+            </div>
+          </div>
+          <div id="wb-blocks-list" class="event-list"></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- VIEW 4: AI USAGE (Antigravity) -->
+    <div role="tabpanel" id="view-ai" aria-labelledby="nav-ai" hidden="until-found">
+      <div class="view-stack">
+        <section id="ai-quota-panel" class="panel" aria-labelledby="ai-quota-heading" hidden>
+          <div class="panel-header">
+            <div>
+              <h2 id="ai-quota-heading" class="panel-title">Quota &amp; Runway</h2>
+              <p id="ai-quota-sub" class="panel-subtitle" title="Fetched via agy usage --json (0 LLM tokens)">agy usage</p>
+            </div>
+            <div class="legend">
+              <span class="legend-item"><i class="swatch swatch-battery"></i>5h</span>
+              <span class="legend-item"><i class="swatch swatch-mauve"></i>7d</span>
+            </div>
+          </div>
+          <div id="ai-quota-groups" class="two-col-grid"></div>
+          <div class="chart-container" id="ai-runway-wrap" style="margin-block-start: 1rem;">
+            <svg id="ai-runway-svg" class="chart-svg" viewBox="0 0 900 215" role="img" aria-label="Combined 5-hour and weekly quota runway"></svg>
+            <div id="ai-runway-tooltip" class="chart-tooltip" hidden></div>
+          </div>
+          <div id="ai-runway-summary" class="dialog-notes tabular"></div>
+        </section>
+
+        <section class="metrics-strip" aria-label="Token breakdown">
+          <div class="metric-card">
+            <div class="stat-label stat-label-icon">
+              <svg class="card-icon icon-battery" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <path d="M10 3.5v10.5M6 10.5 10 14.5l4-4M4.5 16.5h11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Input</span>
+            </div>
+            <div id="ai-input-tokens" class="stat-value tabular">—</div>
+            <div id="ai-input-sub" class="stat-sub tabular">—</div>
+          </div>
+          <div class="metric-card">
+            <div class="stat-label stat-label-icon">
+              <svg class="card-icon icon-charge" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <ellipse cx="10" cy="5.5" rx="5.8" ry="2.3" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                <path d="M4.2 5.5v9c0 1.3 2.6 2.3 5.8 2.3s5.8-1 5.8-2.3v-9M4.2 10c0 1.3 2.6 2.3 5.8 2.3s5.8-1 5.8-2.3" fill="none" stroke="currentColor" stroke-width="1.6"/>
+              </svg>
+              <span>Cache read</span>
+            </div>
+            <div id="ai-cache-tokens" class="stat-value tabular">—</div>
+            <div id="ai-cache-sub" class="stat-sub tabular">—</div>
+          </div>
+          <div class="metric-card">
+            <div class="stat-label stat-label-icon">
+              <svg class="card-icon icon-peach" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <path d="M10 14.5V4M6 7.5 10 3.5l4 4M4.5 16.5h11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Output</span>
+            </div>
+            <div id="ai-output-tokens" class="stat-value tabular">—</div>
+            <div id="ai-output-sub" class="stat-sub tabular">—</div>
+          </div>
+        </section>
+
+        <section class="metrics-strip" aria-label="Antigravity activity summary">
+          <div class="metric-card">
+            <div class="stat-label stat-label-icon">
+              <svg class="card-icon icon-charge" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <path d="M10 3v14M13.5 6.3c0-1.3-1.5-2.1-3.5-2.1s-3.5.8-3.5 2.1c0 1.6 1.8 2.1 3.5 2.5 1.8.4 3.5 1 3.5 2.7 0 1.5-1.5 2.3-3.5 2.3s-3.5-.9-3.5-2.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>
+              <span>API Value (est.)</span>
+            </div>
+            <div id="ai-est-cost" class="stat-value tabular">—</div>
+            <div id="ai-est-cost-sub" class="stat-sub tabular">—</div>
+          </div>
+          <div class="metric-card">
+            <div class="stat-label stat-label-icon">
+              <svg class="card-icon icon-battery" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <path d="M3.5 6.5h13M3.5 10h9M3.5 13.5h11" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+              </svg>
+              <span>Prompts / Turns</span>
+            </div>
+            <div id="ai-turns" class="stat-value tabular">—</div>
+            <div id="ai-tools-sub" class="stat-sub tabular">—</div>
+          </div>
+          <div class="metric-card">
+            <div class="stat-label stat-label-icon">
+              <svg class="card-icon icon-mauve" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <path d="M4 5.5A2 2 0 0 1 6 3.5h8a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2H8.5L5 16.5V14H6a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+              </svg>
+              <span>Conversations</span>
+            </div>
+            <div id="ai-convs" class="stat-value tabular">—</div>
+            <div id="ai-top-model" class="stat-sub tabular">—</div>
+          </div>
+        </section>
+
+        <section class="two-col-grid" aria-label="AI usage charts">
+          <article class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Daily AI Usage</h2>
+                <p class="panel-subtitle">Est. API / day</p>
+              </div>
+            </div>
+            <div class="chart-container chart-compact" id="ai-daily-wrap">
+              <svg id="ai-daily-svg" class="chart-svg" viewBox="0 0 430 190" role="img" aria-label="Daily AI tokens"></svg>
+              <div id="ai-daily-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">When I Use AI</h2>
+                <p class="panel-subtitle">Turns / hour</p>
+              </div>
+            </div>
+            <div class="chart-container chart-compact" id="ai-hour-wrap">
+              <svg id="ai-hour-svg" class="chart-svg" viewBox="0 0 430 190" role="img" aria-label="AI usage by hour of day"></svg>
+              <div id="ai-hour-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+          </article>
+        </section>
+
+        <section class="two-col-grid" aria-label="Models, tools, and workspaces">
+          <article class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Models</h2>
+                <p class="panel-subtitle">Token share</p>
+              </div>
+            </div>
+            <div id="ai-models-list" class="bar-list"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Tools &amp; Workspaces</h2>
+                <p class="panel-subtitle">Most-used in range</p>
+              </div>
+            </div>
+            <div id="ai-tools-list" class="bar-list"></div>
+            <dl id="ai-workspaces-grid" class="kv-grid"></dl>
+          </article>
+        </section>
+
+        <section class="panel" aria-labelledby="ai-convs-heading">
+          <div class="panel-header">
+            <div>
+              <h2 id="ai-convs-heading" class="panel-title">Heaviest Conversations</h2>
+              <p class="panel-subtitle" title="Cached incrementally from local Antigravity transcripts">Local transcripts</p>
+            </div>
+          </div>
+          <div id="ai-convs-mount"></div>
         </section>
       </div>
     </div>
