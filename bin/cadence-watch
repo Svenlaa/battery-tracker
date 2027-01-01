@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Zero-CPU event-driven watcher for Battery Tracker.
+# Zero-CPU event-driven watcher for Cadence.
 # Listens to UPower (charger plug/unplug) and logind (sleep/wake) over system D-Bus
-# and triggers `battery-tracker update` only when those events occur.
+# and triggers `cadence update` only when those events occur.
 
 set -u
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-TRACKER="$SCRIPT_DIR/battery-tracker"
+TRACKER="$SCRIPT_DIR/cadence"
 
 if ! command -v gdbus >/dev/null 2>&1; then
-  echo "battery-tracker-watch: gdbus not found; exiting." >&2
+  echo "cadence-watch: gdbus not found; exiting." >&2
   exit 0
 fi
 
-FIFO="$(mktemp -u "${XDG_RUNTIME_DIR:-/tmp}/battery-tracker-watch.XXXXXX")"
+FIFO="$(mktemp -u "${XDG_RUNTIME_DIR:-/tmp}/cadence-watch.XXXXXX")"
 mkfifo "$FIFO"
 
 PIDS=()

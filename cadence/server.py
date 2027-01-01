@@ -1,4 +1,4 @@
-"""Local HTTP + Server-Sent Events server for the Battery Tracker web GUI."""
+"""Local HTTP + Server-Sent Events server for the Cadence web dashboard."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from .collector import BatteryCollector
 from .storage import BatteryStore
 from .upower_import import import_upower_history
 
-log = logging.getLogger("battery_tracker.server")
+log = logging.getLogger("cadence.server")
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
@@ -42,7 +42,7 @@ STATIC_FILES = {
 }
 
 
-class BatteryTrackerServer(ThreadingHTTPServer):
+class CadenceServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
@@ -52,14 +52,14 @@ class BatteryTrackerServer(ThreadingHTTPServer):
         store: BatteryStore,
         collector: BatteryCollector,
     ) -> None:
-        super().__init__(server_address, BatteryRequestHandler)
+        super().__init__(server_address, CadenceRequestHandler)
         self.store = store
         self.collector = collector
 
 
-class BatteryRequestHandler(BaseHTTPRequestHandler):
+class CadenceRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server: BatteryTrackerServer
+    server: CadenceServer
 
     def log_message(self, format: str, *args: Any) -> None:
         log.debug("%s - %s", self.address_string(), format % args)
@@ -168,7 +168,7 @@ class BatteryRequestHandler(BaseHTTPRequestHandler):
                     raw,
                     "application/json; charset=utf-8",
                     extra_headers={
-                        "Content-Disposition": f'attachment; filename="battery-tracker-{range_key}.json"'
+                        "Content-Disposition": f'attachment; filename="cadence-{range_key}.json"'
                     },
                 )
                 return
@@ -197,7 +197,7 @@ class BatteryRequestHandler(BaseHTTPRequestHandler):
                 buf.getvalue().encode("utf-8"),
                 "text/csv; charset=utf-8",
                 extra_headers={
-                    "Content-Disposition": f'attachment; filename="battery-tracker-{range_key}.csv"'
+                    "Content-Disposition": f'attachment; filename="cadence-{range_key}.csv"'
                 },
             )
             return
@@ -268,8 +268,8 @@ def run_server(
         auto_import_upower=auto_import_upower,
     )
     collector.start()
-    httpd = BatteryTrackerServer((host, port), store=store, collector=collector)
-    log.info("Battery Tracker listening on http://%s:%d", host, port)
+    httpd = CadenceServer((host, port), store=store, collector=collector)
+    log.info("Cadence listening on http://%s:%d", host, port)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

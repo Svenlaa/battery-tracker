@@ -1,18 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <style>
-    .bg { fill: #eff1f5; stroke: #ccd0da; }
-    .body { stroke: #40a02b; }
-    .cap { fill: #40a02b; }
-    .bolt { fill: #1e66f5; }
-    @media (prefers-color-scheme: dark) {
-      .bg { fill: #1e1e2e; stroke: #313244; }
-      .body { stroke: #a6e3a1; }
-      .cap { fill: #a6e3a1; }
-      .bolt { fill: #89b4fa; }
-    }
-  </style>
-  <rect class="bg" x="3" y="3" width="58" height="58" rx="15" stroke-width="2.5"/>
-  <rect class="body" x="12" y="20" width="35" height="24" rx="5.5" fill="none" stroke-width="4"/>
-  <rect class="cap" x="50" y="27" width="4.5" height="10" rx="2.2"/>
-  <path class="bolt" d="M31.5 23.5 24 33.5h6l-1.5 7L36 30.5h-6z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <text y=".9em" font-size="90">🌊</text>
 </svg>

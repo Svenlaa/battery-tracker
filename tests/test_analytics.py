@@ -1,4 +1,4 @@
-"""Unit & integration tests for Battery Tracker."""
+"""Unit & integration tests for Cadence."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-from battery_tracker.analytics import compute_analytics, segment_sessions
-from battery_tracker.collector import BatteryCollector
-from battery_tracker.server import BatteryTrackerServer
-from battery_tracker.storage import BatteryStore
-from battery_tracker.upower_import import parse_upower_history
+from cadence.analytics import compute_analytics, segment_sessions
+from cadence.collector import BatteryCollector
+from cadence.server import CadenceServer
+from cadence.storage import BatteryStore
+from cadence.upower_import import parse_upower_history
 
 
 class TestAnalyticsAndImport(unittest.TestCase):
@@ -112,7 +112,7 @@ class TestAnalyticsAndImport(unittest.TestCase):
                 ]
             )
             collector = BatteryCollector(store, interval_s=60.0, auto_import_upower=False)
-            server = BatteryTrackerServer(("127.0.0.1", 0), store=store, collector=collector)
+            server = CadenceServer(("127.0.0.1", 0), store=store, collector=collector)
             port = server.server_address[1]
             t = threading.Thread(target=server.serve_forever, daemon=True)
             t.start()

@@ -12,7 +12,7 @@ from .sensors import get_clock_pair, get_upower_summary, read_battery_snapshot
 from .storage import BatteryStore
 from .upower_import import import_upower_history
 
-log = logging.getLogger("battery_tracker.collector")
+log = logging.getLogger("cadence.collector")
 
 
 class BatteryCollector:

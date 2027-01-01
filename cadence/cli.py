@@ -1,4 +1,4 @@
-"""CLI entrypoint for Battery Tracker daemon, terminal status, and systemd integration."""
+"""CLI entrypoint for Cadence daemon, terminal status, and systemd integration."""
 
 from __future__ import annotations
 
@@ -23,14 +23,11 @@ from .upower_import import import_upower_history
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 WEB_DATA_DIR = PROJECT_ROOT / "web" / "data"
 DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = int(os.environ.get("BATTERY_TRACKER_PORT", "8765"))
-VHOST_URL = os.environ.get("BATTERY_TRACKER_URL", "https://battery.test")
+DEFAULT_PORT = int(os.environ.get("CADENCE_PORT", "8765"))
+VHOST_URL = os.environ.get("CADENCE_URL", "https://cadence.test")
 
-ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect x="3" y="3" width="58" height="58" rx="15" fill="#1e1e2e" stroke="#313244" stroke-width="2.5"/>
-  <rect x="12" y="20" width="35" height="24" rx="5.5" fill="none" stroke="#a6e3a1" stroke-width="4"/>
-  <rect x="50" y="27" width="4.5" height="10" rx="2.2" fill="#a6e3a1"/>
-  <path d="M31.5 23.5 24 33.5h6l-1.5 7L36 30.5h-6z" fill="#89b4fa"/>
+ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <text y=".9em" font-size="90">🌊</text>
 </svg>
 """
 
@@ -110,7 +107,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     ch = data["kpis"]["charging"]
     live = data["live"]
 
-    print(f"Battery Tracker v{__version__}")
+    print(f"Cadence v{__version__}")
     if cur:
         pw = f"{cur['power_w']:.1f} W" if cur.get("power_w") is not None else "—"
         eta = f" ({_fmt_dur(live['eta_s'])} {live['eta_label']})" if live.get("eta_s") else ""
@@ -136,6 +133,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         f"    Avg speed: {avg_w} ({rate_p})  |  Peak: {peak_w}"
         f"  |  Sessions: {ch['total_charges']} ({ch['awake_charges']} awake, {ch['asleep_charges']} asleep)"
     )
+
     return 0
 
 
@@ -180,22 +178,22 @@ def cmd_open(args: argparse.Namespace) -> int:
 
     print(
         f"Neither {VHOST_URL} nor {local_url} is reachable.\n"
-        f"Run `battery-tracker serve --open` or `battery-tracker install-service --serve` to use the built-in server."
+        f"Run `cadence serve --open` or `cadence install-service --serve` to use the built-in server."
     )
     return 1
 
 
 def cmd_install_service(args: argparse.Namespace) -> int:
-    launcher = PROJECT_ROOT / "battery-tracker"
-    watcher = PROJECT_ROOT / "battery-tracker-watch"
+    launcher = PROJECT_ROOT / "bin" / "cadence"
+    watcher = PROJECT_ROOT / "bin" / "cadence-watch"
     systemd_dir = Path.home() / ".config" / "systemd" / "user"
     systemd_dir.mkdir(parents=True, exist_ok=True)
-    service_path = systemd_dir / "battery-tracker.service"
-    timer_path = systemd_dir / "battery-tracker.timer"
-    watch_path = systemd_dir / "battery-tracker-watch.service"
+    service_path = systemd_dir / "cadence.service"
+    timer_path = systemd_dir / "cadence.timer"
+    watch_path = systemd_dir / "cadence-watch.service"
 
     # Cleanly stop any prior mode before writing new unit files
-    for unit in ("battery-tracker.timer", "battery-tracker-watch.service", "battery-tracker.service"):
+    for unit in ("cadence.timer", "cadence-watch.service", "cadence.service"):
         subprocess.run(
             ["systemctl", "--user", "disable", "--now", unit],
             check=False,
@@ -206,17 +204,17 @@ def cmd_install_service(args: argparse.Namespace) -> int:
     # Install icon, desktop launcher, and ~/.local/bin symlink
     icon_dir = Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps"
     icon_dir.mkdir(parents=True, exist_ok=True)
-    icon_path = icon_dir / "battery-tracker.svg"
+    icon_path = icon_dir / "cadence.svg"
     icon_path.write_text(ICON_SVG, encoding="utf-8")
 
     apps_dir = Path.home() / ".local" / "share" / "applications"
     apps_dir.mkdir(parents=True, exist_ok=True)
-    desktop_path = apps_dir / "battery-tracker.desktop"
+    desktop_path = apps_dir / "cadence.desktop"
     open_args = f"open --local --port {args.port}" if args.serve else "open"
     desktop_content = f"""[Desktop Entry]
 Type=Application
-Name=Battery Tracker
-Comment=Track battery runtime and charging speed
+Name=Cadence
+Comment=Personal Linux dashboard for AI usage, battery endurance, and screen time
 Exec={launcher} {open_args}
 Icon={icon_path}
 Terminal=false
@@ -227,7 +225,7 @@ StartupNotify=true
 
     local_bin = Path.home() / ".local" / "bin"
     local_bin.mkdir(parents=True, exist_ok=True)
-    bin_link = local_bin / "battery-tracker"
+    bin_link = local_bin / "cadence"
     if bin_link.is_symlink() or not bin_link.exists():
         if bin_link.is_symlink():
             bin_link.unlink()
@@ -238,7 +236,7 @@ StartupNotify=true
             if old.exists():
                 old.unlink()
         service_content = f"""[Unit]
-Description=Battery Tracker — Local Web Dashboard & Collector
+Description=Cadence — Local Web Dashboard & Collector
 After=graphical-session.target upower.service
 
 [Service]
@@ -252,15 +250,15 @@ WantedBy=default.target
 """
         service_path.write_text(service_content, encoding="utf-8")
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-        subprocess.run(["systemctl", "--user", "enable", "battery-tracker.service"], check=True)
-        subprocess.run(["systemctl", "--user", "restart", "battery-tracker.service"], check=True)
+        subprocess.run(["systemctl", "--user", "enable", "cadence.service"], check=True)
+        subprocess.run(["systemctl", "--user", "restart", "cadence.service"], check=True)
         print(f"Installed systemd service:      {service_path}")
         print(f"Installed desktop app launcher: {desktop_path}")
         print(f"Dashboard URL:                  http://{args.host}:{args.port}")
         return 0
 
     service_content = f"""[Unit]
-Description=Battery Tracker — Sample battery & refresh static dashboard data
+Description=Cadence — Sample telemetry & refresh static dashboard data
 After=upower.service
 
 [Service]
@@ -268,7 +266,7 @@ Type=oneshot
 ExecStart={launcher} update
 """
     timer_content = f"""[Unit]
-Description=Battery Tracker — Low-power periodic snapshot timer
+Description=Cadence — Low-power periodic snapshot timer
 
 [Timer]
 OnBootSec=1min
@@ -280,7 +278,7 @@ Persistent=true
 WantedBy=timers.target
 """
     watch_content = f"""[Unit]
-Description=Battery Tracker — Event watcher (plug/unplug & sleep/wake)
+Description=Cadence — Event watcher (plug/unplug & sleep/wake)
 After=upower.service
 
 [Service]
@@ -297,9 +295,9 @@ WantedBy=default.target
     watch_path.write_text(watch_content, encoding="utf-8")
 
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-    subprocess.run(["systemctl", "--user", "enable", "--now", "battery-tracker.timer"], check=True)
-    subprocess.run(["systemctl", "--user", "enable", "--now", "battery-tracker-watch.service"], check=True)
-    subprocess.run(["systemctl", "--user", "start", "battery-tracker.service"], check=True)
+    subprocess.run(["systemctl", "--user", "enable", "--now", "cadence.timer"], check=True)
+    subprocess.run(["systemctl", "--user", "enable", "--now", "cadence-watch.service"], check=True)
+    subprocess.run(["systemctl", "--user", "start", "cadence.service"], check=True)
 
     print(f"Installed systemd oneshot service: {service_path}")
     print(f"Installed systemd timer ({args.every}):    {timer_path}")
@@ -315,14 +313,14 @@ WantedBy=default.target
         pass
     print(
         f"Next step: serve {PROJECT_ROOT / 'web'} with Caddy/nginx "
-        f"(e.g. `vhost link battery {PROJECT_ROOT} --static --root web`),\n"
-        f"or re-run `battery-tracker install-service --serve` to use the built-in local server."
+        f"(e.g. `vhost link cadence {PROJECT_ROOT} --static --root web`),\n"
+        f"or re-run `cadence install-service --serve` to use the built-in local server."
     )
     return 0
 
 
 def cmd_uninstall_service(_args: argparse.Namespace) -> int:
-    for unit in ("battery-tracker.timer", "battery-tracker-watch.service", "battery-tracker.service"):
+    for unit in ("cadence.timer", "cadence-watch.service", "cadence.service"):
         subprocess.run(
             ["systemctl", "--user", "disable", "--now", unit],
             check=False,
@@ -330,22 +328,22 @@ def cmd_uninstall_service(_args: argparse.Namespace) -> int:
             stderr=subprocess.DEVNULL,
         )
     for path in (
-        Path.home() / ".config" / "systemd" / "user" / "battery-tracker.timer",
-        Path.home() / ".config" / "systemd" / "user" / "battery-tracker-watch.service",
-        Path.home() / ".config" / "systemd" / "user" / "battery-tracker.service",
-        Path.home() / ".local" / "share" / "applications" / "battery-tracker.desktop",
-        Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "battery-tracker.svg",
-        Path.home() / ".local" / "bin" / "battery-tracker",
+        Path.home() / ".config" / "systemd" / "user" / "cadence.timer",
+        Path.home() / ".config" / "systemd" / "user" / "cadence-watch.service",
+        Path.home() / ".config" / "systemd" / "user" / "cadence.service",
+        Path.home() / ".local" / "share" / "applications" / "cadence.desktop",
+        Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "cadence.svg",
+        Path.home() / ".local" / "bin" / "cadence",
     ):
         if path.exists() or path.is_symlink():
             path.unlink()
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
-    print("Uninstalled Battery Tracker timer, watcher, service, and desktop entry.")
+    print("Uninstalled Cadence timer, watcher, service, and desktop entry.")
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="battery-tracker", description="Linux Battery Life & Charging Tracker")
+    p = argparse.ArgumentParser(prog="cadence", description="Personal Linux dashboard for AI usage, battery endurance, and screen time")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--db", help="Custom SQLite database path")
 
@@ -372,7 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_update.add_argument("-v", "--verbose", action="store_true")
     sp_update.set_defaults(func=cmd_update)
 
-    sp_open = sub.add_parser("open", help="Open the Battery Tracker web GUI")
+    sp_open = sub.add_parser("open", help="Open the Cadence web dashboard")
     sp_open.add_argument("--host", default=DEFAULT_HOST)
     sp_open.add_argument("--port", type=int, default=DEFAULT_PORT)
     sp_open.add_argument("--local", action="store_true", help="Open local dev server instead of vhost")

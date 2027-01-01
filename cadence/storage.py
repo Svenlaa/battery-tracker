@@ -41,10 +41,10 @@ CREATE TABLE IF NOT EXISTS metadata (
 
 
 def default_db_path() -> Path:
-    env = os.environ.get("BATTERY_TRACKER_DB")
+    env = os.environ.get("CADENCE_DB")
     if env:
         return Path(env)
-    return get_default_data_dir() / "battery.db"
+    return get_default_data_dir() / "cadence.db"
 
 
 class BatteryStore:

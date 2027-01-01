@@ -301,4 +301,4 @@ def get_clock_pair() -> tuple[float, float]:
 def get_default_data_dir() -> Path:
     xdg = os.environ.get("XDG_DATA_HOME")
     base = Path(xdg) if xdg else (Path.home() / ".local" / "share")
-    return base / "battery-tracker"
+    return base / "cadence"
