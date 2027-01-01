@@ -148,15 +148,40 @@ function initDialogFallback() {
   }
 }
 
+// --- View Transitions helper (progressive enhancement + reduced-motion aware) ---
+
+const reducedMotionMql = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+function runViewTransition(updateFn, type = null) {
+  if (!document.startViewTransition || reducedMotionMql.matches) {
+    updateFn();
+    return null;
+  }
+  try {
+    return type
+      ? document.startViewTransition({ update: updateFn, types: [type] })
+      : document.startViewTransition(updateFn);
+  } catch (_) {
+    // Fallback for browsers supporting startViewTransition(cb) without types object
+    try {
+      return document.startViewTransition(updateFn);
+    } catch (_) {
+      updateFn();
+      return null;
+    }
+  }
+}
+
 // --- Top-level View Tabs ---
 
 let selectViewByName = () => {};
+const VIEW_ORDER = ["overview", "charging", "sessions"];
 
 function initViewTabs() {
   const tabs = Array.from(document.querySelectorAll('.view-nav [role="tab"]'));
   const panels = Array.from(document.querySelectorAll('main > [role="tabpanel"]'));
 
-  function selectTab(tab, focus = false) {
+  function applyTab(tab) {
     state.view = tab.dataset.view;
     for (const t of tabs) {
       const active = t === tab;
@@ -167,16 +192,40 @@ function initViewTabs() {
       const active = p.getAttribute("aria-labelledby") === tab.id;
       p.hidden = active ? false : "until-found";
     }
-    if (focus) tab.focus();
   }
 
-  selectViewByName = (name) => {
+  function selectTab(tab, { focusTab = false, focusHeadingId = null, animate = true } = {}) {
+    if (tab.dataset.view === state.view) return;
+    const prevIdx = VIEW_ORDER.indexOf(state.view);
+    const nextIdx = VIEW_ORDER.indexOf(tab.dataset.view);
+    const direction = nextIdx >= prevIdx ? "forward" : "backward";
+
+    const finalizeFocus = () => {
+      if (focusTab) tab.focus();
+      else if (focusHeadingId) document.getElementById(focusHeadingId)?.focus();
+    };
+
+    if (!animate) {
+      applyTab(tab);
+      finalizeFocus();
+      return;
+    }
+
+    const vt = runViewTransition(() => applyTab(tab), direction);
+    if (vt && vt.finished) {
+      vt.finished.finally(finalizeFocus);
+    } else {
+      finalizeFocus();
+    }
+  }
+
+  selectViewByName = (name, opts = {}) => {
     const tab = tabs.find((t) => t.dataset.view === name);
-    if (tab) selectTab(tab, false);
+    if (tab) selectTab(tab, opts);
   };
 
   for (const tab of tabs) {
-    tab.addEventListener("click", () => selectTab(tab, false));
+    tab.addEventListener("click", () => selectTab(tab));
     tab.addEventListener("keydown", (e) => {
       const idx = tabs.indexOf(tab);
       let next = null;
@@ -186,7 +235,7 @@ function initViewTabs() {
       else if (e.key === "End") next = tabs[tabs.length - 1];
       if (next) {
         e.preventDefault();
-        selectTab(next, true);
+        selectTab(next, { focusTab: true });
       }
     });
   }
@@ -194,7 +243,7 @@ function initViewTabs() {
   for (const panel of panels) {
     panel.addEventListener("beforematch", () => {
       const tab = document.getElementById(panel.getAttribute("aria-labelledby"));
-      if (tab) selectTab(tab, false);
+      if (tab) selectTab(tab, { animate: false });
     });
   }
 }
@@ -1009,7 +1058,7 @@ function openSessionDialog(session) {
 
 // --- Data loading (static pre-generated JSON, with fallback to /api/dashboard) ---
 
-async function loadDashboard() {
+async function loadDashboard({ animate = false } = {}) {
   const range = encodeURIComponent(state.range);
   try {
     let resp = await fetch(`/data/dashboard-${range}.json`, { cache: "no-store" });
@@ -1019,35 +1068,44 @@ async function loadDashboard() {
     }
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
-    state.data = data;
 
-    const jsonLink = document.getElementById("btn-export-json");
-    if (isStatic) {
-      jsonLink.href = `/data/dashboard-${range}.json`;
-      jsonLink.download = `battery-tracker-${state.range}.json`;
+    const applyData = () => {
+      state.data = data;
+
+      const jsonLink = document.getElementById("btn-export-json");
+      if (isStatic) {
+        jsonLink.href = `/data/dashboard-${range}.json`;
+        jsonLink.download = `battery-tracker-${state.range}.json`;
+      } else {
+        jsonLink.href = `/api/export?format=json&range=${range}`;
+      }
+
+      renderOverview(data);
+      renderSecondaryKPIs(data);
+      renderTimeline(data);
+      renderHabitsChart(data);
+      renderSpeedChart(data);
+
+      const sig = JSON.stringify(
+        (data.sessions || []).map((s) => [s.id, s.end_ts, s.end_pct, s.active_s, s.avg_power_w])
+      ) + `|${state.sessionsFilter}`;
+      if (sig !== state.lastSessionsSig) {
+        state.lastSessionsSig = sig;
+        renderRecentSessions(data);
+        renderTables(data);
+      }
+
+      if (data.stats) {
+        const updated = data.generated_ts ? `Updated ${formatTime(data.generated_ts)} · ` : "";
+        document.getElementById("menu-db-info").textContent =
+          `${updated}${data.stats.total_samples.toLocaleString()} samples`;
+      }
+    };
+
+    if (animate) {
+      runViewTransition(applyData, "data-refresh");
     } else {
-      jsonLink.href = `/api/export?format=json&range=${range}`;
-    }
-
-    renderOverview(data);
-    renderSecondaryKPIs(data);
-    renderTimeline(data);
-    renderHabitsChart(data);
-    renderSpeedChart(data);
-
-    const sig = JSON.stringify(
-      (data.sessions || []).map((s) => [s.id, s.end_ts, s.end_pct, s.active_s, s.avg_power_w])
-    ) + `|${state.sessionsFilter}`;
-    if (sig !== state.lastSessionsSig) {
-      state.lastSessionsSig = sig;
-      renderRecentSessions(data);
-      renderTables(data);
-    }
-
-    if (data.stats) {
-      const updated = data.generated_ts ? `Updated ${formatTime(data.generated_ts)} · ` : "";
-      document.getElementById("menu-db-info").textContent =
-        `${updated}${data.stats.total_samples.toLocaleString()} samples`;
+      applyData();
     }
   } catch (err) {
     console.error("Dashboard load error:", err);
@@ -1057,10 +1115,11 @@ async function loadDashboard() {
 function initControls() {
   document.querySelectorAll(".range-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (btn.dataset.range === state.range) return;
       state.range = btn.dataset.range;
       state.lastSessionsSig = "";
       document.querySelectorAll(".range-btn").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
-      loadDashboard();
+      loadDashboard({ animate: true });
     });
   });
 
@@ -1070,15 +1129,18 @@ function initControls() {
   });
 
   document.getElementById("btn-see-all").addEventListener("click", () => {
-    selectViewByName("sessions");
+    selectViewByName("sessions", { focusHeadingId: "sessions-list-heading" });
   });
 
   document.querySelectorAll(".filter-pill").forEach((pill) => {
     pill.addEventListener("click", () => {
+      if (pill.dataset.filter === state.sessionsFilter) return;
       state.sessionsFilter = pill.dataset.filter;
       state.lastSessionsSig = "";
       document.querySelectorAll(".filter-pill").forEach((p) => p.setAttribute("aria-pressed", String(p === pill)));
-      if (state.data) renderTables(state.data);
+      if (state.data) {
+        runViewTransition(() => renderTables(state.data), "data-refresh");
+      }
     });
   });
 

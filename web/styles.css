@@ -135,6 +135,7 @@ body {
   position: sticky;
   inset-block-start: 0;
   z-index: 20;
+  view-transition-name: topbar;
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(14px);
   border-block-end: 1px solid var(--border);
@@ -167,8 +168,9 @@ body {
   letter-spacing: -0.01em;
 }
 
-/* View Navigation Tabs */
+/* View Navigation Tabs with Anchor-Positioned Gliding Underline */
 .view-nav {
+  position: relative;
   display: inline-flex;
   gap: 0.25rem;
 }
@@ -193,14 +195,41 @@ body {
 
 .view-nav [role="tab"][aria-selected="true"] {
   color: var(--text);
+  anchor-name: --active-tab;
 }
 
-.view-nav [role="tab"][aria-selected="true"]::after {
+.view-nav::before {
   content: "";
   position: absolute;
-  inset: auto 0.65rem 0;
-  border-block-end: 2.5px solid var(--accent-mauve);
+  position-anchor: --active-tab;
+  inset-block-start: calc(anchor(self-end) - 2.5px);
+  inset-inline-start: calc(anchor(self-start) + 0.65rem);
+  inset-inline-end: calc(anchor(self-end) + 0.65rem);
+  block-size: 2.5px;
   border-radius: 2px;
+  background: var(--accent-mauve);
+  pointer-events: none;
+
+  @media (forced-colors: active) {
+    background: CanvasText;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    transition: inset 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@supports not (position-anchor: --active-tab) {
+  .view-nav::before {
+    content: none;
+  }
+  .view-nav [role="tab"][aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0.65rem 0;
+    border-block-end: 2.5px solid var(--accent-mauve);
+    border-radius: 2px;
+  }
 }
 
 .topbar-right {
@@ -210,6 +239,7 @@ body {
 }
 
 .range-group {
+  position: relative;
   display: inline-flex;
   background: var(--surface-alt);
   border-radius: 9px;
@@ -217,7 +247,27 @@ body {
   gap: 2px;
 }
 
+.range-group::before {
+  content: "";
+  position: absolute;
+  position-anchor: --active-range;
+  inset-block-start: anchor(self-start);
+  inset-block-end: anchor(self-end);
+  inset-inline-start: anchor(self-start);
+  inset-inline-end: anchor(self-end);
+  border-radius: 7px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+  pointer-events: none;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transition: inset 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
 .range-btn {
+  position: relative;
+  z-index: 1;
   appearance: none;
   border: none;
   background: transparent;
@@ -231,9 +281,18 @@ body {
 }
 .range-btn:hover { color: var(--text); }
 .range-btn[aria-pressed="true"] {
-  background: var(--surface);
   color: var(--text);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+  anchor-name: --active-range;
+}
+
+@supports not (position-anchor: --active-range) {
+  .range-group::before {
+    content: none;
+  }
+  .range-btn[aria-pressed="true"] {
+    background: var(--surface);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+  }
 }
 
 .btn-icon {
@@ -308,6 +367,7 @@ body {
   margin-inline: auto;
   padding: 1.75rem 1.5rem 3rem;
   display: grid;
+  view-transition-name: main-view;
 }
 
 .container > [role="tabpanel"] {
@@ -913,4 +973,67 @@ dialog::backdrop {
   box-shadow: var(--shadow);
   font-size: 0.84rem;
   font-weight: 600;
+}
+
+/* View Transitions (directional view switch + subtle data cross-fade, stationary topbar) */
+@keyframes vt-out-left {
+  to { opacity: 0; transform: translateX(-20px); }
+}
+@keyframes vt-in-right {
+  from { opacity: 0; transform: translateX(20px); }
+}
+@keyframes vt-out-right {
+  to { opacity: 0; transform: translateX(20px); }
+}
+@keyframes vt-in-left {
+  from { opacity: 0; transform: translateX(-20px); }
+}
+@keyframes vt-fade-out {
+  to { opacity: 0; }
+}
+@keyframes vt-fade-in {
+  from { opacity: 0; }
+}
+
+::view-transition-group(topbar) {
+  z-index: 10;
+  animation: none;
+}
+
+::view-transition-old(main-view),
+::view-transition-new(main-view) {
+  animation-duration: 0.22s;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+html:active-view-transition-type(forward)::view-transition-old(main-view) {
+  animation-name: vt-out-left;
+}
+html:active-view-transition-type(forward)::view-transition-new(main-view) {
+  animation-name: vt-in-right;
+}
+
+html:active-view-transition-type(backward)::view-transition-old(main-view) {
+  animation-name: vt-out-right;
+}
+html:active-view-transition-type(backward)::view-transition-new(main-view) {
+  animation-name: vt-in-left;
+}
+
+html:active-view-transition-type(data-refresh)::view-transition-old(main-view) {
+  animation-duration: 0.16s;
+  animation-name: vt-fade-out;
+}
+html:active-view-transition-type(data-refresh)::view-transition-new(main-view) {
+  animation-duration: 0.16s;
+  animation-name: vt-fade-in;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
 }
