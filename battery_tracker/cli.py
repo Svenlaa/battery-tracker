@@ -178,7 +178,10 @@ def cmd_open(args: argparse.Namespace) -> int:
     except Exception:
         pass
 
-    print(f"Neither {VHOST_URL} nor {local_url} is reachable.")
+    print(
+        f"Neither {VHOST_URL} nor {local_url} is reachable.\n"
+        f"Run `battery-tracker serve --open` or `battery-tracker install-service --serve` to use the built-in server."
+    )
     return 1
 
 
@@ -303,6 +306,18 @@ WantedBy=default.target
     print(f"Installed D-Bus event watcher:     {watch_path}")
     print(f"Installed desktop app launcher:    {desktop_path}")
     print(f"Static data directory:             {WEB_DATA_DIR}")
+    try:
+        with urllib.request.urlopen(f"{VHOST_URL}/data/dashboard-7d.json", timeout=1.0) as resp:
+            if resp.status == 200:
+                print(f"Dashboard URL:                     {VHOST_URL}")
+                return 0
+    except Exception:
+        pass
+    print(
+        f"Next step: serve {PROJECT_ROOT / 'web'} with Caddy/nginx "
+        f"(e.g. `vhost link battery {PROJECT_ROOT} --static --root web`),\n"
+        f"or re-run `battery-tracker install-service --serve` to use the built-in local server."
+    )
     return 0
 
 
