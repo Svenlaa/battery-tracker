@@ -11,10 +11,14 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .ai_usage import compute_ai_usage_analytics, sync_antigravity_usage
 from .analytics import compute_analytics
 from .sensors import get_clock_pair, get_upower_summary, read_battery_snapshot
 from .storage import BatteryStore
+from .system_analytics import compute_system_analytics
+from .system_info import read_hardware_info, read_system_snapshot
 from .upower_import import import_upower_history
+from .wellbeing import compute_wellbeing_analytics
 
 RANGES: dict[str, int | None] = {
     "24h": 24 * 3600,
@@ -55,8 +59,12 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def record_oneshot_sample(store: BatteryStore, force_upower_sync: bool = False) -> dict[str, Any]:
-    """Record a single live battery sample with exact cross-run suspend detection."""
+def record_oneshot_sample(
+    store: BatteryStore,
+    force_upower_sync: bool = False,
+    hw_info: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Record a single live battery + system health sample with exact cross-run suspend detection."""
     now = int(time.time())
     boot_id = _get_boot_id()
     bt, mono = get_clock_pair()
@@ -65,7 +73,6 @@ def record_oneshot_sample(store: BatteryStore, force_upower_sync: bool = False) 
     prev_bt_s = store.get_meta("last_boottime")
     prev_mono_s = store.get_meta("last_mono")
     prev_status = store.get_meta("last_status")
-    last_import_ts = int(store.get_meta("last_upower_import_ts") or "0")
 
     sleep_before_s = 0.0
     rebooted = bool(prev_boot and boot_id and prev_boot != boot_id)
@@ -116,7 +123,7 @@ def export_static_data(
     output_dir: Path,
     current_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Generate static dashboard JSON & CSV files for every time range."""
+    """Generate static dashboard JSON files for every time range."""
     output_dir.mkdir(parents=True, exist_ok=True)
     now = int(time.time())
     if current_snapshot is None:
@@ -125,6 +132,7 @@ def export_static_data(
 
     upower_info = get_upower_summary()
     stats = store.get_stats()
+    sync_antigravity_usage(store)
 
     written: list[str] = []
     for range_key, span in RANGES.items():
@@ -135,6 +143,8 @@ def export_static_data(
             current_snapshot=current_snapshot,
             upower_info=upower_info,
         )
+        payload["wellbeing"] = compute_wellbeing_analytics(since_ts=since_ts, now_ts=now)
+        payload["ai_usage"] = compute_ai_usage_analytics(store, since_ts=since_ts, sync=False)
         payload["range"] = range_key
         payload["stats"] = stats
         payload["generated_ts"] = now
@@ -154,5 +164,9 @@ def run_update(
 ) -> dict[str, Any]:
     """Collect a fresh sample, sync UPower as needed, and regenerate static files."""
     rec = record_oneshot_sample(store, force_upower_sync=force_upower_sync)
-    exp = export_static_data(store, output_dir, current_snapshot=rec["sample"])
+    exp = export_static_data(
+        store,
+        output_dir,
+        current_snapshot=rec["sample"],
+    )
     return {**rec, **exp}

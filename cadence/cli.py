@@ -13,12 +13,15 @@ import urllib.request
 from pathlib import Path
 
 from . import __version__
+from .ai_usage import compute_ai_usage_analytics
 from .analytics import compute_analytics
 from .sensors import get_upower_summary, read_battery_snapshot
 from .server import run_server
 from .static_export import run_update
 from .storage import BatteryStore
+from .system_info import read_hardware_info, read_system_snapshot
 from .upower_import import import_upower_history
+from .wellbeing import compute_wellbeing_analytics
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 WEB_DATA_DIR = PROJECT_ROOT / "web" / "data"
@@ -134,6 +137,33 @@ def cmd_status(args: argparse.Namespace) -> int:
         f"  |  Sessions: {ch['total_charges']} ({ch['awake_charges']} awake, {ch['asleep_charges']} asleep)"
     )
 
+    wb = compute_wellbeing_analytics(since_ts=since_ts)
+    if wb.get("available"):
+        print(
+            f"  Screen Time:      {_fmt_dur(wb['today_s'])} today  |  "
+            f"7d avg {_fmt_dur(wb['avg_daily_s'])}/day  |  "
+            f"Late night: {_fmt_dur(wb['late_night_s'])}"
+        )
+
+    ai = compute_ai_usage_analytics(store, since_ts=since_ts, sync=True)
+    if ai.get("available") and ai.get("model_turns"):
+        tok_m = ai["total_tokens"] / 1_000_000.0
+        quota_str = ""
+        quota_groups = (ai.get("quota") or {}).get("groups") or []
+        if quota_groups:
+            g0 = quota_groups[0]
+            b_bits = [
+                f"{b['window']} {b['remaining_pct']:.0f}%"
+                for b in g0.get("buckets") or []
+                if b.get("remaining_pct") is not None
+            ]
+            if b_bits:
+                quota_str = f"  |  Quota ({g0['name']}): {', '.join(b_bits)}"
+        cost_s = f" (~${ai['est_cost_usd']:.2f} API)" if ai.get("est_cost_usd") else ""
+        print(
+            f"  Antigravity (7d): {tok_m:.2f}M tokens{cost_s} ({ai['cache_hit_pct']:.0f}% cache hit)  |  "
+            f"{ai['conversations']} convs  |  {ai['user_prompts']} prompts · {ai['tool_calls']} tool calls{quota_str}"
+        )
     return 0
 
 

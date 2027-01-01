@@ -15,10 +15,13 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from .ai_usage import compute_ai_usage_analytics
 from .analytics import compute_analytics
 from .collector import BatteryCollector
 from .storage import BatteryStore
+from .system_analytics import compute_system_analytics
 from .upower_import import import_upower_history
+from .wellbeing import compute_wellbeing_analytics
 
 log = logging.getLogger("cadence.server")
 
@@ -143,13 +146,25 @@ class CadenceRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/dashboard":
             range_key, since_ts = self._resolve_since(qs.get("range", ["7d"])[0])
             samples = self.server.store.get_samples(since_ts=since_ts)
+            sys_samples = self.server.store.get_system_samples(since_ts=since_ts)
             snap = self.server.collector.get_latest_snapshot()
             upower_info = self.server.collector.get_upower_info()
+            hw_info = self.server.collector.get_hardware_info()
+            cur_sys = self.server.collector.get_latest_system_snapshot()
             payload = compute_analytics(
                 samples=samples,
                 current_snapshot=snap,
                 upower_info=upower_info,
             )
+            payload["system"] = compute_system_analytics(
+                system_samples=sys_samples,
+                current_system=cur_sys,
+                hardware=hw_info,
+                events=self.server.store.get_system_events(limit=40),
+                battery_samples=samples,
+            )
+            payload["wellbeing"] = compute_wellbeing_analytics(since_ts=since_ts)
+            payload["ai_usage"] = compute_ai_usage_analytics(self.server.store, since_ts=since_ts, sync=True)
             payload["range"] = range_key
             payload["stats"] = self.server.store.get_stats()
             payload["version"] = __version__
