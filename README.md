@@ -53,12 +53,35 @@ Zero open localhost ports and **0% idle CPU**—`upowerd` handles continuous wat
 ./battery-tracker install-service
 ```
 
-Then point your static web server at `web/`. For example, with [`vhost`](https://github.com/Svenlaa/vhost) (Caddy):
+Then serve `web/` with any static server:
+- With [`vhost`](https://github.com/Svenlaa/vhost) (Caddy):
+  ```bash
+  vhost link battery . --static --root web
+  # Open https://battery.test
+  ```
+- Or with a standalone `Caddyfile`:
+  ```caddyfile
+  battery.test {
+      root * /path/to/battery-tracker/web
+      encode zstd gzip
+      file_server
+  }
+  ```
+
+## Verification & Installed Paths
 
 ```bash
-vhost link battery . --static --root web
-# Open https://battery.test
+./battery-tracker status                                    # Verify sensor & UPower history
+systemctl --user list-timers battery-tracker.timer          # Verify static mode timer
+systemctl --user status battery-tracker-watch.service       # Verify D-Bus event watcher
+ls -lh web/data/                                            # Verify generated static JSONs
 ```
+
+Files created by `install-service` (all user-scoped, no `sudo` required):
+- Database: `~/.local/share/battery-tracker/battery.db` (SQLite WAL)
+- Systemd units: `~/.config/systemd/user/battery-tracker.{service,timer}` and `battery-tracker-watch.service`
+- CLI & app launcher: `~/.local/bin/battery-tracker`, `~/.local/share/applications/battery-tracker.desktop`
+- Static snapshots (static mode): `<repo>/web/data/dashboard-{24h,7d,30d,all}.json`
 
 ## CLI Reference
 
