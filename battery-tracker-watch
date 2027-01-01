@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Zero-CPU event-driven watcher for Battery Tracker.
+# Listens to UPower (charger plug/unplug) and logind (sleep/wake) over system D-Bus
+# and triggers `battery-tracker update` only when those events occur.
+
+set -u
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+TRACKER="$SCRIPT_DIR/battery-tracker"
+
+if ! command -v gdbus >/dev/null 2>&1; then
+  echo "battery-tracker-watch: gdbus not found; exiting." >&2
+  exit 0
+fi
+
+FIFO="$(mktemp -u "${XDG_RUNTIME_DIR:-/tmp}/battery-tracker-watch.XXXXXX")"
+mkfifo "$FIFO"
+
+PIDS=()
+cleanup() {
+  for pid in "${PIDS[@]:-}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+  rm -f "$FIFO"
+}
+trap cleanup EXIT INT TERM
+
+gdbus monitor --system --dest org.freedesktop.UPower --object-path /org/freedesktop/UPower >"$FIFO" 2>/dev/null &
+PIDS+=($!)
+
+gdbus monitor --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 >"$FIFO" 2>/dev/null &
+PIDS+=($!)
+
+last_run=0
+
+trigger_update() {
+  local delay="${1:-0}"
+  local now
+  now="$(date +%s)"
+  if (( now - last_run < 4 )); then
+    return
+  fi
+  last_run="$now"
+  if (( delay > 0 )); then
+    sleep "$delay"
+  fi
+  "$TRACKER" update >/dev/null 2>&1 || true
+  last_run="$(date +%s)"
+}
+
+while IFS= read -r line; do
+  case "$line" in
+    *"PrepareForSleep"*"(true,"*)
+      # Going to sleep: snapshot immediately before suspend
+      trigger_update 0
+      ;;
+    *"PrepareForSleep"*"(false,"*)
+      # Woke from sleep: wait 2s for sysfs/UPower to settle, then record exact nap duration
+      trigger_update 2
+      ;;
+    *"OnBattery"*)
+      # Charger plugged/unplugged: wait 2s so USB-C PD wattage negotiation settles
+      trigger_update 2
+      ;;
+  esac
+done <"$FIFO"

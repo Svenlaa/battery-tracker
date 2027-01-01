@@ -184,24 +184,21 @@ def cmd_open(args: argparse.Namespace) -> int:
 
 def cmd_install_service(args: argparse.Namespace) -> int:
     launcher = PROJECT_ROOT / "battery-tracker"
+    watcher = PROJECT_ROOT / "battery-tracker-watch"
     systemd_dir = Path.home() / ".config" / "systemd" / "user"
     systemd_dir.mkdir(parents=True, exist_ok=True)
     service_path = systemd_dir / "battery-tracker.service"
     timer_path = systemd_dir / "battery-tracker.timer"
+    watch_path = systemd_dir / "battery-tracker-watch.service"
 
     # Cleanly stop any prior mode before writing new unit files
-    subprocess.run(
-        ["systemctl", "--user", "disable", "--now", "battery-tracker.timer"],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["systemctl", "--user", "disable", "--now", "battery-tracker.service"],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    for unit in ("battery-tracker.timer", "battery-tracker-watch.service", "battery-tracker.service"):
+        subprocess.run(
+            ["systemctl", "--user", "disable", "--now", unit],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
     # Install icon, desktop launcher, and ~/.local/bin symlink
     icon_dir = Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps"
@@ -234,8 +231,9 @@ StartupNotify=true
         bin_link.symlink_to(launcher)
 
     if args.serve:
-        if timer_path.exists():
-            timer_path.unlink()
+        for old in (timer_path, watch_path):
+            if old.exists():
+                old.unlink()
         service_content = f"""[Unit]
 Description=Battery Tracker — Local Web Dashboard & Collector
 After=graphical-session.target upower.service
@@ -270,33 +268,55 @@ ExecStart={launcher} update
 Description=Battery Tracker — Low-power periodic snapshot timer
 
 [Timer]
-OnBootSec=30s
+OnBootSec=1min
 OnUnitActiveSec={args.every}
-AccuracySec=1min
+AccuracySec=5min
 Persistent=true
 
 [Install]
 WantedBy=timers.target
 """
+    watch_content = f"""[Unit]
+Description=Battery Tracker — Event watcher (plug/unplug & sleep/wake)
+After=upower.service
+
+[Service]
+Type=simple
+ExecStart={watcher}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+"""
     service_path.write_text(service_content, encoding="utf-8")
     timer_path.write_text(timer_content, encoding="utf-8")
+    watch_path.write_text(watch_content, encoding="utf-8")
 
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "--user", "enable", "--now", "battery-tracker.timer"], check=True)
+    subprocess.run(["systemctl", "--user", "enable", "--now", "battery-tracker-watch.service"], check=True)
     subprocess.run(["systemctl", "--user", "start", "battery-tracker.service"], check=True)
 
     print(f"Installed systemd oneshot service: {service_path}")
     print(f"Installed systemd timer ({args.every}):    {timer_path}")
+    print(f"Installed D-Bus event watcher:     {watch_path}")
     print(f"Installed desktop app launcher:    {desktop_path}")
     print(f"Static data directory:             {WEB_DATA_DIR}")
     return 0
 
 
 def cmd_uninstall_service(_args: argparse.Namespace) -> int:
-    subprocess.run(["systemctl", "--user", "disable", "--now", "battery-tracker.timer"], check=False)
-    subprocess.run(["systemctl", "--user", "disable", "--now", "battery-tracker.service"], check=False)
+    for unit in ("battery-tracker.timer", "battery-tracker-watch.service", "battery-tracker.service"):
+        subprocess.run(
+            ["systemctl", "--user", "disable", "--now", unit],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     for path in (
         Path.home() / ".config" / "systemd" / "user" / "battery-tracker.timer",
+        Path.home() / ".config" / "systemd" / "user" / "battery-tracker-watch.service",
         Path.home() / ".config" / "systemd" / "user" / "battery-tracker.service",
         Path.home() / ".local" / "share" / "applications" / "battery-tracker.desktop",
         Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "battery-tracker.svg",
@@ -305,7 +325,7 @@ def cmd_uninstall_service(_args: argparse.Namespace) -> int:
         if path.exists() or path.is_symlink():
             path.unlink()
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
-    print("Uninstalled Battery Tracker timer, service, and desktop entry.")
+    print("Uninstalled Battery Tracker timer, watcher, service, and desktop entry.")
     return 0
 
 
@@ -343,8 +363,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_open.add_argument("--local", action="store_true", help="Open local dev server instead of vhost")
     sp_open.set_defaults(func=cmd_open)
 
-    sp_inst = sub.add_parser("install-service", help="Install systemd user timer (or --serve daemon) + desktop launcher")
-    sp_inst.add_argument("--every", default="5min", help="Static timer cadence (default: 5min)")
+    sp_inst = sub.add_parser("install-service", help="Install event-driven watcher + systemd timer (or --serve daemon) + desktop launcher")
+    sp_inst.add_argument("--every", default="30min", help="Static timer cadence (default: 30min)")
     sp_inst.add_argument("--serve", action="store_true", help="Run built-in local HTTP server instead of static timer mode")
     sp_inst.add_argument("--host", default=DEFAULT_HOST, help="Bind host for --serve mode")
     sp_inst.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bind port for --serve mode")
