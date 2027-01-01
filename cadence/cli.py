@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -19,8 +20,6 @@ from .sensors import get_upower_summary, read_battery_snapshot
 from .server import run_server
 from .static_export import run_update
 from .storage import BatteryStore
-from .system_info import read_hardware_info, read_system_snapshot
-from .upower_import import import_upower_history
 from .wellbeing import compute_wellbeing_analytics
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -28,27 +27,37 @@ WEB_DATA_DIR = PROJECT_ROOT / "web" / "data"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = int(os.environ.get("CADENCE_PORT", "8765"))
 VHOST_URL = os.environ.get("CADENCE_URL", "https://cadence.test")
-
-ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <text y=".9em" font-size="90">🌊</text>
-</svg>
-"""
+SYSTEMD_UNITS = ("cadence.timer", "cadence-watch.service", "cadence.service")
 
 
 def _fmt_dur(seconds: float | None) -> str:
     if seconds is None or seconds <= 0:
         return "—"
-    mins = int(round(seconds / 60))
-    h, m = divmod(mins, 60)
+    h, m = divmod(int(round(seconds / 60)), 60)
     if h and m:
         return f"{h}h {m}m"
-    if h:
-        return f"{h}h"
-    return f"{m}m"
+    return f"{h}h" if h else f"{m}m"
+
+
+def _url_ok(url: str, timeout: float = 1.5) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _stop_units() -> None:
+    for unit in SYSTEMD_UNITS:
+        subprocess.run(
+            ["systemctl", "--user", "disable", "--now", unit],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
 
 def _open_url(url: str) -> None:
-    # Prefer standalone app window if Chromium/Chrome is installed, fallback to xdg-open
     for browser in ("google-chrome-beta", "google-chrome", "chromium", "chromium-browser"):
         if shutil.which(browser):
             subprocess.Popen(
@@ -76,13 +85,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     )
     if args.open:
         url = f"http://{args.host}:{args.port}"
-        import threading
-
-        def _delayed_open() -> None:
-            time.sleep(0.8)
-            _open_url(url)
-
-        threading.Thread(target=_delayed_open, daemon=True).start()
+        threading.Thread(target=lambda: (time.sleep(0.8), _open_url(url)), daemon=True).start()
 
     run_server(
         host=args.host,
@@ -99,9 +102,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     snap = read_battery_snapshot()
     upower_info = get_upower_summary()
     since_ts = int(time.time()) - 7 * 86400
-    samples = store.get_samples(since_ts=since_ts)
     data = compute_analytics(
-        samples=samples,
+        samples=store.get_samples(since_ts=since_ts),
         current_snapshot=snap.to_dict() if snap else None,
         upower_info=upower_info,
     )
@@ -167,17 +169,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_import_upower(args: argparse.Namespace) -> int:
-    store = BatteryStore(db_path=args.db)
-    res = import_upower_history(store)
-    print(f"UPower import: parsed={res.get('parsed', 0)}, inserted={res.get('inserted', 0)} ({res.get('device', '')})")
-    return 0 if res.get("ok") else 1
-
-
 def cmd_update(args: argparse.Namespace) -> int:
     store = BatteryStore(db_path=args.db)
     out_dir = Path(args.out) if args.out else WEB_DATA_DIR
-    res = run_update(store, output_dir=out_dir, force_upower_sync=args.sync_upower)
+    res = run_update(store, output_dir=out_dir)
     if args.verbose:
         print(
             f"Updated {len(res['files'])} files in {res['output_dir']} "
@@ -187,25 +182,13 @@ def cmd_update(args: argparse.Namespace) -> int:
 
 
 def cmd_open(args: argparse.Namespace) -> int:
-    # Prefer direct vhost URL when reachable, else local fallback
-    if not args.local:
-        try:
-            with urllib.request.urlopen(f"{VHOST_URL}/data/dashboard-7d.json", timeout=1.5) as resp:
-                if resp.status == 200:
-                    _open_url(VHOST_URL)
-                    return 0
-        except Exception:
-            pass
-
+    if not args.local and _url_ok(f"{VHOST_URL}/data/dashboard-7d.json"):
+        _open_url(VHOST_URL)
+        return 0
     local_url = f"http://{args.host}:{args.port}"
-    try:
-        with urllib.request.urlopen(f"{local_url}/api/health", timeout=1.5) as resp:
-            if resp.status == 200:
-                _open_url(local_url)
-                return 0
-    except Exception:
-        pass
-
+    if _url_ok(f"{local_url}/api/health"):
+        _open_url(local_url)
+        return 0
     print(
         f"Neither {VHOST_URL} nor {local_url} is reachable.\n"
         f"Run `cadence serve --open` or `cadence install-service --serve` to use the built-in server."
@@ -222,26 +205,20 @@ def cmd_install_service(args: argparse.Namespace) -> int:
     timer_path = systemd_dir / "cadence.timer"
     watch_path = systemd_dir / "cadence-watch.service"
 
-    # Cleanly stop any prior mode before writing new unit files
-    for unit in ("cadence.timer", "cadence-watch.service", "cadence.service"):
-        subprocess.run(
-            ["systemctl", "--user", "disable", "--now", unit],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    _stop_units()
 
-    # Install icon, desktop launcher, and ~/.local/bin symlink
+    # Install icon (reusing web/favicon.svg), desktop launcher, and ~/.local/bin symlink
     icon_dir = Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps"
     icon_dir.mkdir(parents=True, exist_ok=True)
     icon_path = icon_dir / "cadence.svg"
-    icon_path.write_text(ICON_SVG, encoding="utf-8")
+    shutil.copyfile(PROJECT_ROOT / "web" / "favicon.svg", icon_path)
 
     apps_dir = Path.home() / ".local" / "share" / "applications"
     apps_dir.mkdir(parents=True, exist_ok=True)
     desktop_path = apps_dir / "cadence.desktop"
     open_args = f"open --local --port {args.port}" if args.serve else "open"
-    desktop_content = f"""[Desktop Entry]
+    desktop_path.write_text(
+        f"""[Desktop Entry]
 Type=Application
 Name=Cadence
 Comment=Personal Linux dashboard for AI usage, battery endurance, and screen time
@@ -250,22 +227,23 @@ Icon={icon_path}
 Terminal=false
 Categories=System;Utility;Monitor;
 StartupNotify=true
-"""
-    desktop_path.write_text(desktop_content, encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
 
     local_bin = Path.home() / ".local" / "bin"
     local_bin.mkdir(parents=True, exist_ok=True)
     bin_link = local_bin / "cadence"
-    if bin_link.is_symlink() or not bin_link.exists():
-        if bin_link.is_symlink():
-            bin_link.unlink()
+    if bin_link.is_symlink():
+        bin_link.unlink()
+    if not bin_link.exists():
         bin_link.symlink_to(launcher)
 
     if args.serve:
         for old in (timer_path, watch_path):
-            if old.exists():
-                old.unlink()
-        service_content = f"""[Unit]
+            old.unlink(missing_ok=True)
+        service_path.write_text(
+            f"""[Unit]
 Description=Cadence — Local Web Dashboard & Collector
 After=graphical-session.target upower.service
 
@@ -277,8 +255,9 @@ RestartSec=5
 
 [Install]
 WantedBy=default.target
-"""
-        service_path.write_text(service_content, encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
         subprocess.run(["systemctl", "--user", "enable", "cadence.service"], check=True)
         subprocess.run(["systemctl", "--user", "restart", "cadence.service"], check=True)
@@ -287,15 +266,19 @@ WantedBy=default.target
         print(f"Dashboard URL:                  http://{args.host}:{args.port}")
         return 0
 
-    service_content = f"""[Unit]
+    service_path.write_text(
+        f"""[Unit]
 Description=Cadence — Sample telemetry & refresh static dashboard data
 After=upower.service
 
 [Service]
 Type=oneshot
 ExecStart={launcher} update
-"""
-    timer_content = f"""[Unit]
+""",
+        encoding="utf-8",
+    )
+    timer_path.write_text(
+        f"""[Unit]
 Description=Cadence — Low-power periodic snapshot timer
 
 [Timer]
@@ -306,8 +289,11 @@ Persistent=true
 
 [Install]
 WantedBy=timers.target
-"""
-    watch_content = f"""[Unit]
+""",
+        encoding="utf-8",
+    )
+    watch_path.write_text(
+        f"""[Unit]
 Description=Cadence — Event watcher (plug/unplug & sleep/wake)
 After=upower.service
 
@@ -319,10 +305,9 @@ RestartSec=5
 
 [Install]
 WantedBy=default.target
-"""
-    service_path.write_text(service_content, encoding="utf-8")
-    timer_path.write_text(timer_content, encoding="utf-8")
-    watch_path.write_text(watch_content, encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
 
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "--user", "enable", "--now", "cadence.timer"], check=True)
@@ -334,13 +319,9 @@ WantedBy=default.target
     print(f"Installed D-Bus event watcher:     {watch_path}")
     print(f"Installed desktop app launcher:    {desktop_path}")
     print(f"Static data directory:             {WEB_DATA_DIR}")
-    try:
-        with urllib.request.urlopen(f"{VHOST_URL}/data/dashboard-7d.json", timeout=1.0) as resp:
-            if resp.status == 200:
-                print(f"Dashboard URL:                     {VHOST_URL}")
-                return 0
-    except Exception:
-        pass
+    if _url_ok(f"{VHOST_URL}/data/dashboard-7d.json", timeout=1.0):
+        print(f"Dashboard URL:                     {VHOST_URL}")
+        return 0
     print(
         f"Next step: serve {PROJECT_ROOT / 'web'} with Caddy/nginx "
         f"(e.g. `vhost link cadence {PROJECT_ROOT} --static --root web`),\n"
@@ -350,13 +331,7 @@ WantedBy=default.target
 
 
 def cmd_uninstall_service(_args: argparse.Namespace) -> int:
-    for unit in ("cadence.timer", "cadence-watch.service", "cadence.service"):
-        subprocess.run(
-            ["systemctl", "--user", "disable", "--now", unit],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    _stop_units()
     for path in (
         Path.home() / ".config" / "systemd" / "user" / "cadence.timer",
         Path.home() / ".config" / "systemd" / "user" / "cadence-watch.service",
@@ -365,8 +340,7 @@ def cmd_uninstall_service(_args: argparse.Namespace) -> int:
         Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "cadence.svg",
         Path.home() / ".local" / "bin" / "cadence",
     ):
-        if path.exists() or path.is_symlink():
-            path.unlink()
+        path.unlink(missing_ok=True)
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
     print("Uninstalled Cadence timer, watcher, service, and desktop entry.")
     return 0
@@ -388,15 +362,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_serve.add_argument("-v", "--verbose", action="store_true")
     sp_serve.set_defaults(func=cmd_serve)
 
-    sp_status = sub.add_parser("status", help="Show current battery & 7-day summary in terminal")
+    sp_status = sub.add_parser("status", help="Show current battery, wellbeing & 7-day AI summary")
     sp_status.set_defaults(func=cmd_status)
 
-    sp_import = sub.add_parser("import-upower", help="Sync historical data from UPower D-Bus")
-    sp_import.set_defaults(func=cmd_import_upower)
-
-    sp_update = sub.add_parser("update", help="Record one battery snapshot and regenerate static JSON/CSV files")
+    sp_update = sub.add_parser("update", help="Record a snapshot and regenerate static JSON files")
     sp_update.add_argument("--out", help="Output directory for generated static data files")
-    sp_update.add_argument("--sync-upower", action="store_true", help="Force UPower D-Bus history sync")
     sp_update.add_argument("-v", "--verbose", action="store_true")
     sp_update.set_defaults(func=cmd_update)
 

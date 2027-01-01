@@ -255,6 +255,49 @@ class AntigravityAIUsageTests(unittest.TestCase):
         self.assertIsNotNone(fc_wk["runout_ts"])
         self.assertLess(fc_wk["runout_ts"], reset_wk)
 
+    def test_quota_forecast_preserves_surprise_reset_and_prior_anchors(self) -> None:
+        now = 1798844061
+        reset_wk = now + 5 * 86400 + 22 * 3600
+        # Mid-window surprise reset: drained to 79.1%, then jumped to 99.5% with same reset_ts
+        wk_history = [
+            {"ts": now - 6 * 3600, "remaining_pct": 89.2, "reset_ts": reset_wk},
+            {"ts": now - 2 * 3600, "remaining_pct": 80.5, "reset_ts": reset_wk},
+            {"ts": now - 1800, "remaining_pct": 79.1, "reset_ts": reset_wk},
+            {"ts": now, "remaining_pct": 99.5, "reset_ts": reset_wk},
+        ]
+        fc_wk = compute_quota_forecast(
+            {"window": "weekly", "remaining_pct": 99.5, "reset_ts": reset_wk},
+            wk_history,
+            now_ts=now,
+        )
+        self.assertIsNotNone(fc_wk)
+        assert fc_wk is not None
+        self.assertGreater(fc_wk["burn_pct_per_hr"], 0.0)
+        # Surprise mid-window reset inserts a vertical step at the reset sample timestamp
+        self.assertEqual(fc_wk["points"][-3], {"ts": now - 1800, "remaining_pct": 79.1})
+        self.assertEqual(fc_wk["points"][-2], {"ts": now, "remaining_pct": 79.1})
+        self.assertEqual(fc_wk["points"][-1], {"ts": now, "remaining_pct": 99.5})
+
+        # Just after a scheduled 5h reset: include the latest prior-window anchor before now - 3h
+        window_start = now - 240
+        reset_5h = window_start + 5 * 3600
+        history_5h = [
+            {"ts": now - 4 * 3600, "remaining_pct": 89.0, "reset_ts": window_start},
+            {"ts": now - 2 * 3600, "remaining_pct": 85.0, "reset_ts": window_start},
+            {"ts": now - 600, "remaining_pct": 79.8, "reset_ts": window_start},
+            {"ts": now, "remaining_pct": 98.6, "reset_ts": reset_5h},
+        ]
+        fc_5h = compute_quota_forecast(
+            {"window": "5h", "remaining_pct": 98.6, "reset_ts": reset_5h},
+            history_5h,
+            now_ts=now,
+        )
+        self.assertIsNotNone(fc_5h)
+        assert fc_5h is not None
+        # Anchor point at now - 4h is retained so the chart can interpolate cleanly at now - 3h
+        self.assertEqual(fc_5h["points"][0]["ts"], now - 4 * 3600)
+        self.assertEqual(fc_5h["points"][0]["remaining_pct"], 89.0)
+
 
 if __name__ == "__main__":
     unittest.main()

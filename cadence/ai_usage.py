@@ -60,7 +60,7 @@ def _short_workspace(raw_uris: str | None) -> str | None:
     return None
 
 
-def _read_conversation_metadata(agy_dir: Path) -> dict[str, dict[str, str | None]]:
+def read_conversation_metadata(agy_dir: Path) -> dict[str, dict[str, str | None]]:
     """Read conversation titles & workspace names from Antigravity's SQLite DB (read-only)."""
     db_path = agy_dir / "conversation_summaries.db"
     if not db_path.is_file():
@@ -440,30 +440,54 @@ def compute_quota_forecast(
 
     time_left_s = max(0, reset_ts - now)
 
-    # Filter recorded history to the current reset window (and recent prior tail for 5h plot)
-    plot_start_ts = min(window_start_ts, now - 3 * 3600) if window == "5h" else window_start_ts
-    prior_pts = [
-        {"ts": int(h["ts"]), "remaining_pct": round(float(h["remaining_pct"]), 1)}
-        for h in history
-        if plot_start_ts <= int(h["ts"]) < window_start_ts
-    ]
-    pts = [
-        {"ts": int(h["ts"]), "remaining_pct": round(float(h["remaining_pct"]), 1)}
-        for h in history
-        if window_start_ts <= int(h["ts"]) <= now
-    ]
+    # Filter recorded history to the current reset window (plus recent prior tail visible on the chart)
+    tail_s = 3 * 3600 if window == "5h" else 5 * 3600
+    plot_start_ts = min(window_start_ts, now - tail_s)
+    prior_pts: list[dict[str, Any]] = []
+    if plot_start_ts < window_start_ts:
+        prior_candidates = sorted(
+            (
+                {"ts": int(h["ts"]), "remaining_pct": round(float(h["remaining_pct"]), 1)}
+                for h in history
+                if window_start_ts - window_s <= int(h["ts"]) < window_start_ts
+            ),
+            key=lambda p: p["ts"],
+        )
+        prior_pts = [p for p in prior_candidates if p["ts"] >= plot_start_ts]
+        before_plot = [p for p in prior_candidates if p["ts"] < plot_start_ts]
+        if before_plot and (not prior_pts or prior_pts[0]["ts"] > plot_start_ts):
+            prior_pts.insert(0, before_plot[-1])
+
+    pts = sorted(
+        (
+            {"ts": int(h["ts"]), "remaining_pct": round(float(h["remaining_pct"]), 1)}
+            for h in history
+            if window_start_ts <= int(h["ts"]) <= now
+        ),
+        key=lambda p: p["ts"],
+    )
     if not pts or pts[-1]["ts"] < now - 30:
         pts.append({"ts": now, "remaining_pct": round(rem_pct, 1)})
 
-    # Build plotted series: include recent prior-window points + reset jump to 100% if available
+    # Build plotted series: include recent prior-window points + crisp vertical reset steps
+    reset_jump_pct = 5.0
     series: list[dict[str, Any]] = []
+
+    def _append_step(pt: dict[str, Any]) -> None:
+        if series:
+            prev = series[-1]
+            if pt["ts"] > prev["ts"] and pt["remaining_pct"] - prev["remaining_pct"] >= reset_jump_pct:
+                series.append({"ts": pt["ts"], "remaining_pct": prev["remaining_pct"]})
+        series.append(pt)
+
     if prior_pts:
-        series.extend(prior_pts)
+        for p in prior_pts:
+            _append_step(p)
         series.append({"ts": window_start_ts, "remaining_pct": prior_pts[-1]["remaining_pct"]})
     series.append({"ts": window_start_ts, "remaining_pct": 100.0})
     for p in pts:
         if p["ts"] > window_start_ts:
-            series.append(p)
+            _append_step(p)
 
     # Compute burn rate (% per hour) over a window-appropriate lookback
     # (5h for the 5h bucket, 24h for the weekly bucket) so short breaks or overnight idle don't zero it out
@@ -479,8 +503,6 @@ def compute_quota_forecast(
         min_cold_s=min_cold_s,
         lookback_s=burn_window_s,
     )
-    even_pace_pct = round((time_left_s / window_s) * 100.0, 1)
-
     if burn_pct_per_hr <= 0.01:
         projected_end_pct = round(rem_pct, 1)
         runout_ts = None
@@ -500,7 +522,6 @@ def compute_quota_forecast(
         "now_ts": now,
         "reset_ts": reset_ts,
         "remaining_pct": round(rem_pct, 1),
-        "even_pace_pct": even_pace_pct,
         "burn_pct_per_hr": burn_pct_per_hr,
         "burn_window_s": burn_window_s,
         "projected_end_pct": projected_end_pct,
@@ -510,12 +531,40 @@ def compute_quota_forecast(
     }
 
 
+def build_quota_with_forecasts(
+    store: BatteryStore,
+    now_ts: int | None = None,
+) -> dict[str, Any] | None:
+    """Fetch cached Antigravity quota and attach burn-rate forecasts for every bucket."""
+    quota = fetch_agy_quota_cached(store)
+    if not quota or not quota.get("groups"):
+        return quota
+    now = int(now_ts if now_ts is not None else time.time())
+    store.insert_ai_quota_samples(int(quota.get("fetched_ts") or now), quota["groups"])
+    for g in quota["groups"]:
+        gname = str(g.get("name") or "")
+        for b in g.get("buckets") or []:
+            win = str(b.get("window") or "")
+            win_s = WINDOW_SECONDS.get(win)
+            lookback_s = HISTORY_LOOKBACK_SECONDS.get(win, win_s or 0)
+            since_q = (
+                min(int(b["reset_ts"]) - win_s, now - lookback_s)
+                if win_s and b.get("reset_ts")
+                else None
+            )
+            hist = store.get_ai_quota_samples(gname, win, since_ts=since_q) if win_s else []
+            b["forecast"] = compute_quota_forecast(b, hist, now_ts=now)
+    return quota
+
+
 def compute_ai_usage_analytics(
     store: BatteryStore,
     since_ts: int | None = None,
     agy_dir: Path | None = None,
     sync: bool = False,
     include_quota: bool = True,
+    precomputed_quota: dict[str, Any] | None = None,
+    precomputed_conv_meta: dict[str, dict[str, str | None]] | None = None,
 ) -> dict[str, Any]:
     """Compute longitudinal Antigravity AI usage analytics from cached SQLite turns."""
     base = agy_dir or default_antigravity_dir()
@@ -526,7 +575,7 @@ def compute_ai_usage_analytics(
     if not turns and not (base / "brain").is_dir():
         return {"available": False, "source": "antigravity"}
 
-    conv_meta = _read_conversation_metadata(base)
+    conv_meta = precomputed_conv_meta if precomputed_conv_meta is not None else read_conversation_metadata(base)
 
     total_input = 0
     total_output = 0
@@ -700,27 +749,11 @@ def compute_ai_usage_analytics(
     ]
 
     est_total_usd = round(est_in_usd + est_cache_usd + est_out_usd, 2)
-
-    peak_hour = max(range(24), key=lambda h: hourly_turns[h]) if any(hourly_turns) else None
-
-    quota = fetch_agy_quota_cached(store) if include_quota else None
-    if quota and quota.get("groups"):
-        # Ensure at least the latest snapshot is persisted in ai_quota_samples
-        fetched_ts = int(quota.get("fetched_ts") or time.time())
-        store.insert_ai_quota_samples(fetched_ts, quota["groups"])
-        now_ts = int(time.time())
-        for g in quota["groups"]:
-            gname = str(g.get("name") or "")
-            for b in g.get("buckets") or []:
-                win = str(b.get("window") or "")
-                win_s = WINDOW_SECONDS.get(win)
-                lookback_s = HISTORY_LOOKBACK_SECONDS.get(win, win_s or 0)
-                if win_s and b.get("reset_ts"):
-                    since_q = min(int(b["reset_ts"]) - win_s, now_ts - lookback_s)
-                else:
-                    since_q = None
-                hist = store.get_ai_quota_samples(gname, win, since_ts=since_q) if win_s else []
-                b["forecast"] = compute_quota_forecast(b, hist, now_ts=now_ts)
+    quota = (
+        precomputed_quota
+        if precomputed_quota is not None
+        else (build_quota_with_forecasts(store) if include_quota else None)
+    )
 
     return {
         "available": True,
@@ -739,7 +772,6 @@ def compute_ai_usage_analytics(
         "est_cache_cost_usd": round(est_cache_usd, 2),
         "est_output_cost_usd": round(est_out_usd, 2),
         "cache_hit_pct": cache_hit_pct,
-        "peak_hour": peak_hour,
         "models": models_list,
         "top_tools": top_tools,
         "workspaces": workspaces_list,

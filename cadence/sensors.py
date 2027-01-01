@@ -29,9 +29,6 @@ class BatterySnapshot:
     charge_mode: str | None
     cycle_count: int | None
     health_pct: float | None
-    manufacturer: str | None
-    model_name: str | None
-    technology: str | None
     charge_threshold_pct: int | None
 
     def to_dict(self) -> dict[str, Any]:
@@ -225,9 +222,6 @@ def read_battery_snapshot(base: Path = SYSFS_POWER_SUPPLY) -> BatterySnapshot | 
     if not charge_mode:
         charge_mode = _read_text(primary / "charge_type")
     cycle_count = _read_int(primary / "cycle_count")
-    manufacturer = _read_text(primary / "manufacturer")
-    model_name = _read_text(primary / "model_name")
-    technology = _read_text(primary / "technology")
     threshold = _read_int(primary / "charge_control_end_threshold")
 
     return BatterySnapshot(
@@ -245,43 +239,27 @@ def read_battery_snapshot(base: Path = SYSFS_POWER_SUPPLY) -> BatterySnapshot | 
         charge_mode=charge_mode,
         cycle_count=cycle_count,
         health_pct=health_pct,
-        manufacturer=manufacturer,
-        model_name=model_name,
-        technology=technology,
         charge_threshold_pct=threshold,
     )
 
 
 def get_upower_summary() -> dict[str, Any]:
-    """Query `upower -i` for supplementary metadata (e.g., charge threshold, strategy)."""
-    info: dict[str, Any] = {}
+    """Query `upower -i` for whether a battery charge threshold is enabled."""
     try:
         devs = subprocess.check_output(["upower", "-e"], text=True, timeout=3).splitlines()
         bat_dev = next((d.strip() for d in devs if "battery_" in d), None)
         if not bat_dev:
-            return info
+            return {}
         out = subprocess.check_output(["upower", "-i", bat_dev], text=True, timeout=3)
-        info["upower_path"] = bat_dev
         for line in out.splitlines():
             if ":" not in line:
                 continue
             k, v = line.split(":", 1)
-            k = k.strip().lower().replace(" ", "_")
-            v = v.strip()
-            if k in {
-                "charge-threshold-enabled",
-                "charge-strategy",
-                "time_to_empty",
-                "time_to_full",
-                "vendor",
-                "model",
-                "charge-cycles",
-                "capacity",
-            }:
-                info[k.replace("-", "_")] = v
+            if k.strip().lower() == "charge-threshold-enabled":
+                return {"charge_threshold_enabled": v.strip()}
     except (OSError, subprocess.SubprocessError):
         pass
-    return info
+    return {}
 
 
 def get_clock_pair() -> tuple[float, float]:

@@ -6,9 +6,7 @@ const state = {
   range: "7d",
   view: "overview",
   sessionsFilter: "all",
-  showPower: false,
   data: null,
-  lastSessionsSig: "",
 };
 
 // --- Formatting helpers ---
@@ -89,6 +87,22 @@ function formatHourRange(h) {
   return `${pad(h)}:00–${pad(h + 1)}:00`;
 }
 
+function formatTokens(n) {
+  if (n == null || !Number.isFinite(n)) return "—";
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
+  if (n >= 100_000_000) return `${Math.round(n / 1_000_000)}M`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 10_000) return `${Math.round(n / 1_000)}K`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
+function formatUSD(val, { compact = false } = {}) {
+  if (val == null || !Number.isFinite(val)) return "—";
+  if (compact) return `~$${val >= 100 ? Math.round(val) : val.toFixed(val >= 10 ? 0 : 1)}`;
+  return `~$${val.toFixed(2)}`;
+}
+
 function svgEl(tag, attrs = {}, text = null) {
   const el = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -96,6 +110,23 @@ function svgEl(tag, attrs = {}, text = null) {
   }
   if (text != null) el.textContent = text;
   return el;
+}
+
+function hideAppMenu() {
+  const menu = document.getElementById("app-menu");
+  if (menu && typeof menu.hidePopover === "function") {
+    try { menu.hidePopover(); } catch (_) {}
+  }
+}
+
+function positionTooltip(tooltip, wrap, clientX, topPx = 8) {
+  const wr = wrap.getBoundingClientRect();
+  const lx = clientX - wr.left;
+  const maxLeft = Math.max(8, wr.width - (tooltip.offsetWidth || 170) - 8);
+  tooltip.style.left = lx > wr.width * 0.65
+    ? `${Math.max(8, lx - (tooltip.offsetWidth || 170) - 14)}px`
+    : `${Math.min(maxLeft, Math.max(8, lx + 12))}px`;
+  tooltip.style.top = `${topPx}px`;
 }
 
 function showToast(msg) {
@@ -133,10 +164,7 @@ function initThemeToggle() {
       try { localStorage.setItem("color-scheme", target); } catch (_) {}
       meta.content = target;
     }
-    const menu = document.getElementById("app-menu");
-    if (menu && typeof menu.hidePopover === "function") {
-      try { menu.hidePopover(); } catch (_) {}
-    }
+    hideAppMenu();
   });
 
   window.addEventListener("storage", (e) => {
@@ -173,7 +201,6 @@ function runViewTransition(updateFn, type = null) {
       ? document.startViewTransition({ update: updateFn, types: [type] })
       : document.startViewTransition(updateFn);
   } catch (_) {
-    // Fallback for browsers supporting startViewTransition(cb) without types object
     try {
       return document.startViewTransition(updateFn);
     } catch (_) {
@@ -187,13 +214,11 @@ function runViewTransition(updateFn, type = null) {
 
 let selectViewByName = () => {};
 const VIEW_ORDER = ["overview", "ai", "battery", "wellbeing"];
-const VIEW_ALIASES = { charging: "battery", sessions: "battery", health: "overview", system: "overview" };
 const VALID_RANGES = new Set(["24h", "7d", "30d", "all"]);
 
 function parseRouteFromLocation() {
   const rawHash = (window.location.hash || "").replace(/^#\/?/, "").split("?")[0].toLowerCase();
-  const mapped = VIEW_ALIASES[rawHash] || rawHash;
-  const view = VIEW_ORDER.includes(mapped) ? mapped : "overview";
+  const view = VIEW_ORDER.includes(rawHash) ? rawHash : "overview";
   const params = new URLSearchParams(window.location.search);
   const rawRange = (params.get("range") || "").toLowerCase();
   const range = VALID_RANGES.has(rawRange) ? rawRange : "7d";
@@ -240,17 +265,13 @@ function initViewTabs() {
     }
   }
 
-  function selectTab(tab, { focusTab = false, focusHeadingId = null, animate = true, syncUrl = true } = {}) {
+  function selectTab(tab, { focusTab = false, animate = true, syncUrl = true } = {}) {
     if (tab.dataset.view === state.view) return;
-    const prevIdx = VIEW_ORDER.indexOf(state.view);
-    const nextIdx = VIEW_ORDER.indexOf(tab.dataset.view);
-    const direction = nextIdx >= prevIdx ? "forward" : "backward";
+    const direction = VIEW_ORDER.indexOf(tab.dataset.view) >= VIEW_ORDER.indexOf(state.view) ? "forward" : "backward";
 
     const finalizeFocus = () => {
       if (focusTab) tab.focus();
-      else if (focusHeadingId) document.getElementById(focusHeadingId)?.focus();
     };
-
     const doApply = () => {
       applyTab(tab);
       if (syncUrl) updateBrowserUrl({ replace: false });
@@ -298,14 +319,12 @@ function initViewTabs() {
     });
   }
 
-  // Restore initial view synchronously from URL hash
   const initial = parseRouteFromLocation();
   const initTab = tabs.find((t) => t.dataset.view === initial.view);
   if (initTab && initTab.dataset.view !== state.view) {
     applyTab(initTab);
   }
 
-  // Browser Back / Forward navigation
   const onRouteChange = () => {
     const next = parseRouteFromLocation();
     const tab = tabs.find((t) => t.dataset.view === next.view);
@@ -314,7 +333,6 @@ function initViewTabs() {
     }
     if (next.range !== state.range) {
       state.range = next.range;
-      state.lastSessionsSig = "";
       document.querySelectorAll(".range-btn").forEach((b) =>
         b.setAttribute("aria-pressed", String(b.dataset.range === state.range))
       );
@@ -325,29 +343,15 @@ function initViewTabs() {
   window.addEventListener("hashchange", onRouteChange);
 }
 
-// --- Render Overview (purely historical battery life & charging speed) ---
+// --- Shared UI Primitives ---
 
 const ICONS = {
-  // Stopwatch / actual run
   clock: `<svg class="meta-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><circle cx="10" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 7v3.8l2.5 1.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  // Full 100% battery
   fullBattery: `<svg class="meta-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><rect x="2" y="5.5" width="13.5" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="4.5" y="8" width="8.5" height="4" rx="0.8" fill="currentColor"/><path d="M17.5 8.2v3.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
-  // Power draw / activity wave
-  watts: `<svg class="meta-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M2.5 10h3l2-5 3 10 2-5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  // Peak arrow up-right
-  peak: `<svg class="meta-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M4.5 14.5l4-4 3 2.5 4.5-6.5M12.5 6.5H16V10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  // Plug / typical charge window
-  plug: `<svg class="meta-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M7.5 3v4M12.5 3v4M5.5 7h9v2.8a4.5 4.5 0 0 1-9 0V7ZM10 14.3V17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  // Token meta icons (Antigravity AI homepage card)
   tokIn: `<svg class="meta-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M10 3.5v10.5M6 10.5 10 14.5l4-4M4.5 16.5h11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   tokCache: `<svg class="meta-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><ellipse cx="10" cy="5.5" rx="5.8" ry="2.3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.2 5.5v9c0 1.3 2.6 2.3 5.8 2.3s5.8-1 5.8-2.3v-9M4.2 10c0 1.3 2.6 2.3 5.8 2.3s5.8-1 5.8-2.3" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>`,
   tokOut: `<svg class="meta-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M10 14.5V4M6 7.5 10 3.5l4 4M4.5 16.5h11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  tokSum: `<svg class="meta-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M15 4.5H5.5l5 5.5-5 5.5H15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   blocks: `<svg class="meta-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><rect x="3" y="4" width="14" height="4.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="3" y="11.5" width="14" height="4.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>`,
-  // Session row icons
-  rowBattery: `<svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><rect x="2.5" y="6" width="12.5" height="8" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M17 8.4v3.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
-  rowBolt: `<svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M11 3L5 11h4.5l-.5 6 6-8h-4.5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>`,
-  rowMoon: `<svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M15.8 12.2A6.2 6.2 0 0 1 7.8 4.2a6.4 6.4 0 1 0 8 8Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>`,
 };
 
 function renderMetaItems(mount, items) {
@@ -363,13 +367,58 @@ function renderMetaItems(mount, items) {
   }
 }
 
+function renderKVGrid(el, items) {
+  el.replaceChildren();
+  for (const [label, value] of items) {
+    if (value == null || value === "") continue;
+    const wrap = document.createElement("div");
+    wrap.className = "kv-item";
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.className = "tabular";
+    dd.textContent = String(value);
+    wrap.append(dt, dd);
+    el.appendChild(wrap);
+  }
+}
+
+function createBarRow({ label, value, pct, fillClass = "", minPct = 2, marker = null }) {
+  const row = document.createElement("div");
+  row.className = "bar-row";
+  const head = document.createElement("div");
+  head.className = "bar-row-head";
+  const lbl = document.createElement("span");
+  lbl.className = "bar-row-label";
+  lbl.textContent = label;
+  const val = document.createElement("span");
+  val.className = "bar-row-val tabular";
+  val.textContent = value;
+  head.append(lbl, val);
+
+  const track = document.createElement("div");
+  track.className = "bar-track";
+  const fill = document.createElement("div");
+  fill.className = fillClass ? `bar-fill ${fillClass}` : "bar-fill";
+  fill.style.inlineSize = `${Math.min(100, Math.max(minPct, pct))}%`;
+  track.appendChild(fill);
+  if (marker) {
+    const m = document.createElement("div");
+    m.className = `bar-proj-marker${marker.warn ? " bar-proj-marker-warn" : ""}`;
+    m.style.insetInlineStart = `${Math.min(99, Math.max(1, marker.pct))}%`;
+    m.title = marker.title;
+    track.appendChild(m);
+  }
+  row.append(head, track);
+  return row;
+}
+
+// --- Overview & Battery Views ---
+
 function renderOverview(data) {
   const bl = data.kpis.battery_life;
-  const ch = data.kpis.charging;
-  const upower = data.upower || {};
-  const hasCap = upower.charge_threshold_enabled === "yes";
+  const hasCap = (data.upower || {}).charge_threshold_enabled === "yes";
 
-  // Card 1: Battery Life (healthy 80->20% primary when threshold is enabled)
   const mainEl = document.getElementById("ov-battery-main");
   const unitEl = document.getElementById("ov-battery-unit");
   const metaEl = document.getElementById("ov-battery-meta");
@@ -392,89 +441,6 @@ function renderOverview(data) {
   }
 }
 
-function renderRecentSessions() {
-  // Recent sessions moved into the consolidated Battery tab
-  return;
-}
-
-function _unusedRecentSessions(data) {
-  const mount = null;
-  const sessions = (data.sessions || []).slice(0, 5);
-  if (!mount) return;
-
-  if (!sessions.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = "No sessions yet in this range.";
-    mount.appendChild(empty);
-    return;
-  }
-
-  for (const s of sessions) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "session-row-btn";
-    btn.addEventListener("click", () => openSessionDialog(s));
-
-    const iconWrap = document.createElement("span");
-    const kindClass = s.charged_while_asleep ? "asleep" : s.kind;
-    iconWrap.className = `row-icon ${kindClass}`;
-    iconWrap.innerHTML = s.charged_while_asleep
-      ? ICONS.rowMoon
-      : s.kind === "charge"
-        ? ICONS.rowBolt
-        : ICONS.rowBattery;
-
-    const mid = document.createElement("div");
-    const main = document.createElement("div");
-    main.className = "row-main tabular";
-    const label = s.kind === "charge"
-      ? (s.charged_while_asleep ? "Charged while asleep" : "Charged")
-      : "On battery";
-    main.textContent = `${label} · ${s.start_pct.toFixed(0)}% → ${s.end_pct.toFixed(0)}%`;
-
-    const sub = document.createElement("div");
-    sub.className = "row-sub tabular";
-    sub.textContent = `${formatDateTime(s.start_ts)}${s.ongoing ? " – now" : ` – ${formatTime(s.end_ts)}`}`;
-    mid.append(main, sub);
-
-    const right = document.createElement("div");
-    right.className = "row-metric tabular";
-    if (s.kind === "discharge") {
-      right.textContent = `${formatDuration(s.active_s)} active`;
-      const rsub = document.createElement("div");
-      rsub.className = "row-sub";
-      rsub.textContent = s.avg_power_w ? `${s.avg_power_w.toFixed(1)} W avg` : "";
-      right.appendChild(rsub);
-    } else if (s.charged_while_asleep) {
-      right.textContent = `+${s.delta_pct.toFixed(0)}%`;
-      const rsub = document.createElement("div");
-      rsub.className = "row-sub";
-      rsub.textContent = s.min_avg_power_w ? `≥ ${s.min_avg_power_w} W` : formatDuration(s.duration_s);
-      right.appendChild(rsub);
-    } else {
-      right.textContent = s.avg_power_w ? `${s.avg_power_w.toFixed(0)} W` : formatDuration(s.active_s || s.duration_s);
-      const rsub = document.createElement("div");
-      rsub.className = "row-sub";
-      rsub.textContent = [
-        formatDuration(s.active_s || s.duration_s),
-        s.pct_per_hr ? `${s.pct_per_hr.toFixed(0)}%/hr` : null,
-      ].filter(Boolean).join(" · ");
-      right.appendChild(rsub);
-    }
-
-    const chev = document.createElement("span");
-    chev.className = "row-chevron";
-    chev.setAttribute("aria-hidden", "true");
-    chev.textContent = "›";
-
-    btn.append(iconWrap, mid, right, chev);
-    mount.appendChild(btn);
-  }
-}
-
-// --- Render Secondary KPIs (Charging & Sessions Views) ---
-
 function renderSecondaryKPIs(data) {
   const bl = data.kpis.battery_life;
 
@@ -492,7 +458,7 @@ function renderSecondaryKPIs(data) {
     bl.avg_discharge_w != null ? `⚡ ${bl.avg_discharge_w.toFixed(1)} W active` : "—";
 }
 
-// --- Interactive Timeline SVG ---
+// --- Interactive Battery History Timeline SVG ---
 
 function renderTimeline(data) {
   const svg = document.getElementById("timeline-svg");
@@ -503,7 +469,7 @@ function renderTimeline(data) {
   const sleepBands = data.sleep_bands || [];
 
   const W = 900, H = 245;
-  const pad = { top: 14, right: state.showPower ? 46 : 16, bottom: 28, left: 40 };
+  const pad = { top: 14, right: 16, bottom: 28, left: 40 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
 
@@ -517,12 +483,8 @@ function renderTimeline(data) {
 
   const minTs = pts[0].ts;
   const maxTs = Math.max(pts[pts.length - 1].ts, minTs + 60);
-  const maxPower = Math.max(15, ...pts.map((p) => (p.power_w != null ? p.power_w : 0)));
-  const powerAxisMax = Math.ceil(maxPower / 10) * 10;
-
   const xOf = (ts) => pad.left + ((ts - minTs) / (maxTs - minTs)) * plotW;
   const yPct = (pct) => pad.top + (1 - Math.min(100, Math.max(0, pct)) / 100) * plotH;
-  const yPow = (w) => pad.top + (1 - Math.min(powerAxisMax, Math.max(0, w)) / powerAxisMax) * plotH;
 
   const defs = svgEl("defs");
   const gradD = svgEl("linearGradient", { id: "grad-discharge", x1: "0", y1: "0", x2: "0", y2: "1" });
@@ -538,9 +500,6 @@ function renderTimeline(data) {
     const y = yPct(pct);
     svg.appendChild(svgEl("line", { x1: pad.left, y1: y, x2: W - pad.right, y2: y, class: "chart-grid-line" }));
     svg.appendChild(svgEl("text", { x: pad.left - 8, y: y + 4, "text-anchor": "end", class: "chart-axis-text" }, `${pct}%`));
-    if (state.showPower) {
-      svg.appendChild(svgEl("text", { x: W - pad.right + 8, y: y + 4, "text-anchor": "start", class: "chart-axis-text" }, `${Math.round((pct / 100) * powerAxisMax)}W`));
-    }
   }
 
   for (const band of sleepBands) {
@@ -597,21 +556,6 @@ function renderTimeline(data) {
         x2: xOf(b.ts).toFixed(1), y2: yPct(b.capacity).toFixed(1),
         stroke: charged ? "var(--accent-charge)" : "var(--muted)",
         "stroke-width": 1.5, "stroke-dasharray": "4 4", opacity: 0.65,
-      }));
-    }
-  }
-
-  if (state.showPower) {
-    let pPath = "", prevTs = null;
-    for (const p of pts) {
-      if (p.power_w == null) continue;
-      const gap = prevTs != null && ((p.sleep_before_s || 0) >= 60 || p.ts - prevTs >= 1200);
-      pPath += `${!pPath || gap ? "M" : "L"}${xOf(p.ts).toFixed(1)},${yPow(p.power_w).toFixed(1)} `;
-      prevTs = p.ts;
-    }
-    if (pPath) {
-      svg.appendChild(svgEl("path", {
-        d: pPath.trim(), fill: "none", stroke: "var(--accent-mauve)", "stroke-width": 1.6, opacity: 0.85,
       }));
     }
   }
@@ -688,7 +632,7 @@ function renderTimeline(data) {
 
   const crosshair = svgEl("line", {
     x1: 0, y1: pad.top, x2: 0, y2: pad.top + plotH,
-    stroke: "var(--muted)", "stroke-width": 1, "stroke-dasharray": "3 3", visibility: "hidden",
+    class: "chart-hover-line", visibility: "hidden",
   });
   const marker = svgEl("circle", {
     cx: 0, cy: 0, r: 4.5, fill: "var(--surface)", stroke: "var(--accent-battery)", "stroke-width": 2.4, visibility: "hidden",
@@ -729,9 +673,7 @@ function renderTimeline(data) {
     title.textContent = formatDateTime(pt.ts);
     tooltip.appendChild(title);
 
-    const rows = [
-      ["Level", `${pt.capacity.toFixed(0)}% · ${pt.status}`],
-    ];
+    const rows = [["Level", `${pt.capacity.toFixed(0)}% · ${pt.status}`]];
     if (pt.sleep_before_s >= 60) rows.push(["Prior sleep", formatDuration(pt.sleep_before_s)]);
     for (const [k, v] of rows) {
       const r = document.createElement("div");
@@ -741,10 +683,7 @@ function renderTimeline(data) {
     }
 
     tooltip.hidden = false;
-    const wr = wrap.getBoundingClientRect();
-    const lx = e.clientX - wr.left;
-    tooltip.style.left = lx > wr.width * 0.65 ? `${Math.max(8, lx - tooltip.offsetWidth - 14)}px` : `${lx + 14}px`;
-    tooltip.style.top = "10px";
+    positionTooltip(tooltip, wrap, e.clientX, 10);
   });
 
   overlay.addEventListener("pointerleave", () => {
@@ -754,141 +693,7 @@ function renderTimeline(data) {
   });
 }
 
-// --- 24-Hour Charging Habits Chart ---
-
-function renderHabitsChart(data) {
-  const svg = document.getElementById("habits-svg");
-  const tooltip = document.getElementById("habits-tooltip");
-  const wrap = document.getElementById("habits-wrap");
-  svg.replaceChildren();
-
-  const hours = data.hourly_habits || [];
-  const W = 430, H = 190;
-  const pad = { top: 12, right: 10, bottom: 26, left: 32 };
-  const plotW = W - pad.left - pad.right;
-  const plotH = H - pad.top - pad.bottom;
-
-  const maxMin = Math.max(15, ...hours.map((h) => h.minutes || 0));
-  const barSlot = plotW / 24;
-  const barW = Math.max(6, barSlot - 4);
-
-  for (const frac of [0, 0.5, 1]) {
-    const y = pad.top + (1 - frac) * plotH;
-    svg.appendChild(svgEl("line", { x1: pad.left, y1: y, x2: W - pad.right, y2: y, class: "chart-grid-line" }));
-    svg.appendChild(svgEl("text", { x: pad.left - 6, y: y + 4, "text-anchor": "end", class: "chart-axis-text" }, `${Math.round(maxMin * frac)}m`));
-  }
-
-  for (const h of hours) {
-    const x = pad.left + h.hour * barSlot + (barSlot - barW) / 2;
-    const bh = h.minutes > 0 ? Math.max(4, (h.minutes / maxMin) * plotH) : 0;
-    const isAsleep = h.asleep_starts > 0 && h.asleep_starts >= h.starts;
-    const fill = h.minutes > 0 ? (isAsleep ? "var(--accent-mauve)" : "var(--accent-charge)") : "var(--border)";
-
-    const rect = svgEl("rect", {
-      x, y: bh > 0 ? pad.top + plotH - bh : pad.top + plotH - 2,
-      width: barW, height: bh > 0 ? bh : 2, rx: 3, fill,
-      opacity: bh > 0 ? 0.92 : 0.65, style: "cursor: pointer;",
-    });
-
-    rect.addEventListener("pointerenter", (e) => {
-      tooltip.replaceChildren();
-      const title = document.createElement("div");
-      title.className = "tooltip-title";
-      title.textContent = formatHourRange(h.hour);
-      const r1 = document.createElement("div");
-      r1.className = "tooltip-row tabular";
-      r1.innerHTML = `<span>Charges</span><strong>${h.starts} (${h.asleep_starts} asleep)</strong>`;
-      const r2 = document.createElement("div");
-      r2.className = "tooltip-row tabular";
-      r2.innerHTML = `<span>Time</span><strong>${h.minutes.toFixed(0)} min</strong>`;
-      tooltip.append(title, r1, r2);
-      tooltip.hidden = false;
-      const wr = wrap.getBoundingClientRect();
-      const lx = e.clientX - wr.left;
-      tooltip.style.left = lx > wr.width * 0.55 ? `${Math.max(6, lx - 170)}px` : `${lx + 10}px`;
-      tooltip.style.top = "8px";
-    });
-    rect.addEventListener("pointerleave", () => { tooltip.hidden = true; });
-    svg.appendChild(rect);
-
-    if (h.hour % 6 === 0) {
-      svg.appendChild(svgEl("text", { x: x + barW / 2, y: H - 6, "text-anchor": "middle", class: "chart-axis-text" }, `${String(h.hour).padStart(2, "0")}:00`));
-    }
-  }
-}
-
-// --- Charge Speed by 10% Band ---
-
-function renderSpeedChart(data) {
-  const svg = document.getElementById("speed-svg");
-  const tooltip = document.getElementById("speed-tooltip");
-  const wrap = document.getElementById("speed-wrap");
-  svg.replaceChildren();
-
-  const bands = data.charge_speed_by_band || [];
-  const W = 430, H = 190;
-  const pad = { top: 12, right: 10, bottom: 26, left: 36 };
-  const plotW = W - pad.left - pad.right;
-  const plotH = H - pad.top - pad.bottom;
-
-  if (!bands.some((b) => b.avg_w != null)) {
-    svg.appendChild(svgEl("text", { x: W / 2, y: H / 2, "text-anchor": "middle", class: "chart-axis-text" }, "No awake charging data yet"));
-    return;
-  }
-
-  const maxW = Math.ceil(Math.max(20, ...bands.map((b) => b.peak_w || b.avg_w || 0)) / 10) * 10;
-  const slot = plotW / bands.length;
-  const barW = Math.max(14, slot - 10);
-
-  for (const frac of [0, 0.5, 1]) {
-    const y = pad.top + (1 - frac) * plotH;
-    svg.appendChild(svgEl("line", { x1: pad.left, y1: y, x2: W - pad.right, y2: y, class: "chart-grid-line" }));
-    svg.appendChild(svgEl("text", { x: pad.left - 6, y: y + 4, "text-anchor": "end", class: "chart-axis-text" }, `${Math.round(maxW * frac)}W`));
-  }
-
-  bands.forEach((b, i) => {
-    const x = pad.left + i * slot + (slot - barW) / 2;
-    if (b.peak_w != null) {
-      const ph = (b.peak_w / maxW) * plotH;
-      svg.appendChild(svgEl("rect", {
-        x, y: pad.top + plotH - ph, width: barW, height: ph, rx: 4,
-        fill: "var(--accent-charge)", opacity: 0.25,
-      }));
-    }
-    const ah = b.avg_w != null ? Math.max(3, (b.avg_w / maxW) * plotH) : 2;
-    const rect = svgEl("rect", {
-      x, y: pad.top + plotH - ah, width: barW, height: ah, rx: 4,
-      fill: b.avg_w != null ? "var(--accent-charge)" : "var(--border)",
-      opacity: b.avg_w != null ? 0.92 : 0.65, style: "cursor: pointer;",
-    });
-    rect.addEventListener("pointerenter", (e) => {
-      tooltip.replaceChildren();
-      const title = document.createElement("div");
-      title.className = "tooltip-title";
-      title.textContent = `Battery ${b.band}`;
-      const r1 = document.createElement("div");
-      r1.className = "tooltip-row tabular";
-      r1.innerHTML = `<span>Avg</span><strong>${b.avg_w != null ? `${b.avg_w.toFixed(1)} W` : "—"}</strong>`;
-      const r2 = document.createElement("div");
-      r2.className = "tooltip-row tabular";
-      r2.innerHTML = `<span>Peak</span><strong>${b.peak_w != null ? `${b.peak_w.toFixed(1)} W` : "—"}</strong>`;
-      tooltip.append(title, r1, r2);
-      tooltip.hidden = false;
-      const wr = wrap.getBoundingClientRect();
-      const lx = e.clientX - wr.left;
-      tooltip.style.left = lx > wr.width * 0.55 ? `${Math.max(6, lx - 170)}px` : `${lx + 10}px`;
-      tooltip.style.top = "8px";
-    });
-    rect.addEventListener("pointerleave", () => { tooltip.hidden = true; });
-    svg.appendChild(rect);
-
-    if (i % 2 === 0) {
-      svg.appendChild(svgEl("text", { x: x + barW / 2, y: H - 6, "text-anchor": "middle", class: "chart-axis-text" }, `${b.min_pct}%`));
-    }
-  });
-}
-
-// --- Clean 5-Column Responsive Table ---
+// --- Clean 5-Column Responsive Sessions Table ---
 
 function buildCleanTable(sessions, captionText, captionId) {
   if (!sessions.length) {
@@ -1128,392 +933,7 @@ function openSessionDialog(session) {
   dialog.showModal();
 }
 
-// --- System & Health Rendering (Non-realtime Machine Health & History) ---
-
-function formatGB(val) {
-  if (val == null || !Number.isFinite(val)) return "—";
-  if (val >= 1000) return `${(val / 1000).toFixed(2)} TB`;
-  return `${val.toFixed(val >= 100 ? 0 : 1)} GB`;
-}
-
-function formatTemp(val) {
-  return val != null && Number.isFinite(val) ? `${Math.round(val)}°C` : "—";
-}
-
-function formatProfileName(prof) {
-  if (!prof) return "—";
-  return prof.replaceAll("-", " ").replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function renderKVGrid(el, items) {
-  el.replaceChildren();
-  for (const [label, value] of items) {
-    if (value == null || value === "") continue;
-    const wrap = document.createElement("div");
-    wrap.className = "kv-item";
-    const dt = document.createElement("dt");
-    dt.textContent = label;
-    const dd = document.createElement("dd");
-    dd.className = "tabular";
-    dd.textContent = String(value);
-    wrap.append(dt, dd);
-    el.appendChild(wrap);
-  }
-}
-
-function renderOverviewSystem(data) {
-  const sys = data.system;
-  if (!sys) return;
-
-  const cur = sys.current || {};
-  const st = sys.storage || {};
-  const primaryMount = (st.mounts || [])[0];
-  const primaryNvme = (st.nvme_smart || [])[0];
-
-  const mainParts = [];
-  if (primaryMount) mainParts.push(`${primaryMount.used_pct.toFixed(0)}% disk`);
-  if (primaryNvme && primaryNvme.wear_pct != null) mainParts.push(`NVMe ${100 - primaryNvme.wear_pct}%`);
-  document.getElementById("ov-sys-main").textContent = mainParts.join(" · ") || "—";
-
-  const subParts = [];
-  if (primaryMount) subParts.push(`${primaryMount.free_gb.toFixed(0)} GB free`);
-  if (primaryNvme && primaryNvme.data_written_gb != null) subParts.push(`${formatGB(primaryNvme.data_written_gb)} written`);
-  if (cur.power_profile) subParts.push(formatProfileName(cur.power_profile));
-  document.getElementById("ov-sys-sub").textContent = subParts.join(" · ") || "—";
-}
-
-function renderThermalChart(data) {
-  const svg = document.getElementById("thermals-svg");
-  const tooltip = document.getElementById("thermals-tooltip");
-  const wrap = document.getElementById("thermals-wrap");
-  svg.replaceChildren();
-  tooltip.hidden = true;
-
-  const th = data.system?.thermals;
-  const pts = th?.timeline || [];
-  if (!pts.length) {
-    svg.appendChild(svgEl("text", { x: 450, y: 115, "text-anchor": "middle", class: "chart-axis-text" }, "No temperature samples recorded yet."));
-    return;
-  }
-
-  const W = 900;
-  const H = 225;
-  const pad = { left: 42, right: 16, top: 14, bottom: 26 };
-  const pw = W - pad.left - pad.right;
-  const ph = H - pad.top - pad.bottom;
-
-  const allVals = [];
-  for (const p of pts) {
-    if (p.cpu_temp_c != null) allVals.push(p.cpu_temp_c);
-    if (p.nvme_temp_c != null) allVals.push(p.nvme_temp_c);
-    if (p.wifi_temp_c != null) allVals.push(p.wifi_temp_c);
-  }
-  const minT = Math.max(15, Math.floor((Math.min(...allVals) - 6) / 10) * 10);
-  const maxT = Math.min(105, Math.ceil((Math.max(...allVals) + 8) / 10) * 10);
-  const spanT = Math.max(20, maxT - minT);
-
-  const t0 = pts[0].ts;
-  const t1 = Math.max(pts[pts.length - 1].ts, t0 + 60);
-  const xOf = (ts) => (pts.length === 1 ? pad.left + pw / 2 : pad.left + ((ts - t0) / (t1 - t0)) * pw);
-  const yOf = (temp) => pad.top + ((maxT - temp) / spanT) * ph;
-
-  // Grid lines
-  const ticks = 4;
-  for (let i = 0; i <= ticks; i++) {
-    const val = minT + (spanT * i) / ticks;
-    const y = yOf(val);
-    svg.appendChild(svgEl("line", { x1: pad.left, y1: y, x2: W - pad.right, y2: y, class: "chart-grid-line" }));
-    svg.appendChild(svgEl("text", { x: pad.left - 8, y: y + 3.5, "text-anchor": "end", class: "chart-axis-text" }, `${Math.round(val)}°`));
-  }
-
-  const drawSeries = (key, stroke, width) => {
-    const valid = pts.filter((p) => p[key] != null);
-    if (!valid.length) return;
-    if (valid.length === 1) {
-      svg.appendChild(svgEl("circle", { cx: xOf(valid[0].ts), cy: yOf(valid[0][key]), r: 4.5, fill: stroke }));
-      return;
-    }
-    const d = valid.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.ts).toFixed(1)},${yOf(p[key]).toFixed(1)}`).join(" ");
-    svg.appendChild(svgEl("path", { d, fill: "none", stroke, "stroke-width": width, "stroke-linejoin": "round", "stroke-linecap": "round" }));
-  };
-
-  drawSeries("wifi_temp_c", "var(--accent-mauve)", 1.6);
-  drawSeries("nvme_temp_c", "var(--accent-battery)", 1.9);
-  drawSeries("cpu_temp_c", "var(--accent-peach)", 2.3);
-
-  // X-axis labels
-  const fmtX = (ts) => (t1 - t0 > 36 * 3600 ? shortDateFmt.format(new Date(ts * 1000)) : formatTime(ts));
-  svg.appendChild(svgEl("text", { x: pad.left, y: H - 6, "text-anchor": "start", class: "chart-axis-text" }, fmtX(t0)));
-  if (pts.length > 1) {
-    svg.appendChild(svgEl("text", { x: pad.left + pw / 2, y: H - 6, "text-anchor": "middle", class: "chart-axis-text" }, fmtX(Math.round((t0 + t1) / 2))));
-    svg.appendChild(svgEl("text", { x: W - pad.right, y: H - 6, "text-anchor": "end", class: "chart-axis-text" }, fmtX(t1)));
-  }
-
-  // Interactive hover cursor
-  const hoverLine = svgEl("line", { x1: 0, y1: pad.top, x2: 0, y2: H - pad.bottom, class: "chart-hover-line", visibility: "hidden" });
-  const hoverDot = svgEl("circle", { r: 4, fill: "var(--accent-peach)", visibility: "hidden" });
-  svg.append(hoverLine, hoverDot);
-
-  const overlay = svgEl("rect", { x: pad.left, y: pad.top, width: pw, height: ph, fill: "transparent" });
-  svg.appendChild(overlay);
-
-  const findNearest = (clientX) => {
-    const rect = svg.getBoundingClientRect();
-    const rel = Math.max(0, Math.min(1, ((clientX - rect.left) / rect.width) * W - pad.left) / pw);
-    const targetTs = t0 + rel * (t1 - t0);
-    let best = pts[0];
-    let bestDist = Infinity;
-    for (const p of pts) {
-      const d = Math.abs(p.ts - targetTs);
-      if (d < bestDist) { bestDist = d; best = p; }
-    }
-    return best;
-  };
-
-  overlay.addEventListener("pointermove", (e) => {
-    const p = findNearest(e.clientX);
-    const x = xOf(p.ts);
-    hoverLine.setAttribute("x1", x);
-    hoverLine.setAttribute("x2", x);
-    hoverLine.setAttribute("visibility", "visible");
-    if (p.cpu_temp_c != null) {
-      hoverDot.setAttribute("cx", x);
-      hoverDot.setAttribute("cy", yOf(p.cpu_temp_c));
-      hoverDot.setAttribute("visibility", "visible");
-    } else {
-      hoverDot.setAttribute("visibility", "hidden");
-    }
-    const lines = [formatDateTime(p.ts)];
-    if (p.cpu_temp_c != null) lines.push(`CPU: ${p.cpu_temp_c.toFixed(1)}°C`);
-    if (p.nvme_temp_c != null) lines.push(`NVMe: ${p.nvme_temp_c.toFixed(1)}°C`);
-    if (p.wifi_temp_c != null) lines.push(`Wi-Fi: ${p.wifi_temp_c.toFixed(1)}°C`);
-    if (p.fan_rpm != null) lines.push(`Fan: ${p.fan_rpm} RPM`);
-    if (p.power_profile) lines.push(`Profile: ${formatProfileName(p.power_profile)}`);
-    tooltip.textContent = lines.join("\n");
-    tooltip.hidden = false;
-    const wRect = wrap.getBoundingClientRect();
-    const leftPx = Math.min(wRect.width - 170, Math.max(8, e.clientX - wRect.left + 12));
-    tooltip.style.left = `${leftPx}px`;
-    tooltip.style.top = "10px";
-  });
-
-  overlay.addEventListener("pointerleave", () => {
-    hoverLine.setAttribute("visibility", "hidden");
-    hoverDot.setAttribute("visibility", "hidden");
-    tooltip.hidden = true;
-  });
-}
-
-function renderHealthView(data) {
-  const sys = data.system;
-  if (!sys) return;
-
-  const st = sys.storage || {};
-  const mem = sys.memory || {};
-  const cur = sys.current || {};
-  const primaryMount = (st.mounts || [])[0];
-  const primaryNvme = (st.nvme_smart || [])[0];
-
-  // Top summary strip (Disk, NVMe Health, Memory & Profile)
-  if (primaryMount) {
-    document.getElementById("hl-disk-used").textContent =
-      `${primaryMount.used_gb.toFixed(1)} / ${primaryMount.total_gb.toFixed(0)} GB`;
-    const dSub = [`${primaryMount.free_gb.toFixed(0)} GB free (${primaryMount.used_pct.toFixed(0)}%)`];
-    if (st.disk_delta_gb != null && Math.abs(st.disk_delta_gb) >= 0.1) {
-      dSub.push(`${st.disk_delta_gb > 0 ? "+" : ""}${st.disk_delta_gb.toFixed(1)} GB in range`);
-    }
-    document.getElementById("hl-disk-sub").textContent = dSub.join(" · ");
-  } else {
-    document.getElementById("hl-disk-used").textContent = "—";
-    document.getElementById("hl-disk-sub").textContent = "—";
-  }
-
-  if (primaryNvme) {
-    const healthPct = primaryNvme.wear_pct != null ? `${100 - primaryNvme.wear_pct}% health` : "Healthy";
-    document.getElementById("hl-nvme-health").textContent = healthPct;
-    const nSub = [];
-    if (primaryNvme.data_written_gb != null) nSub.push(`${formatGB(primaryNvme.data_written_gb)} TBW`);
-    if (primaryNvme.power_on_hours != null) nSub.push(`${primaryNvme.power_on_hours.toLocaleString()}h`);
-    document.getElementById("hl-nvme-sub").textContent = nSub.join(" · ") || "—";
-  } else {
-    document.getElementById("hl-nvme-health").textContent = "—";
-    document.getElementById("hl-nvme-sub").textContent = "SMART unavailable";
-  }
-
-  document.getElementById("hl-mem-main").textContent =
-    mem.current_used_gb != null && mem.total_gb != null
-      ? `${mem.current_used_gb.toFixed(1)} / ${mem.total_gb.toFixed(0)} GB`
-      : "—";
-  const memSub = [];
-  if (cur.power_profile) memSub.push(formatProfileName(cur.power_profile));
-  if (mem.avg_used_gb != null) memSub.push(`avg ${mem.avg_used_gb.toFixed(1)} GB`);
-  document.getElementById("hl-mem-sub").textContent = memSub.join(" · ") || "—";
-
-  // Storage mounts & SMART
-  const mountsEl = document.getElementById("hl-mounts-list");
-  mountsEl.replaceChildren();
-  for (const m of st.mounts || []) {
-    const row = document.createElement("div");
-    row.className = "bar-row";
-    const head = document.createElement("div");
-    head.className = "bar-row-head";
-    const lbl = document.createElement("span");
-    lbl.className = "bar-row-label";
-    lbl.textContent = m.mount;
-    const val = document.createElement("span");
-    val.className = "bar-row-val tabular";
-    val.textContent = `${m.used_gb.toFixed(1)} / ${m.total_gb.toFixed(0)} GB (${m.used_pct.toFixed(0)}%)`;
-    head.append(lbl, val);
-    const track = document.createElement("div");
-    track.className = "bar-track";
-    const fill = document.createElement("div");
-    fill.className = `bar-fill ${m.used_pct >= 85 ? "bar-fill-peach" : "bar-fill-green"}`;
-    fill.style.inlineSize = `${Math.min(100, Math.max(2, m.used_pct))}%`;
-    track.appendChild(fill);
-    row.append(head, track);
-    mountsEl.appendChild(row);
-  }
-
-  const smartEl = document.getElementById("hl-smart-grid");
-  if (primaryNvme) {
-    document.getElementById("hl-storage-model").textContent = primaryNvme.model || "NVMe Drive";
-    renderKVGrid(smartEl, [
-      ["Wear used", primaryNvme.wear_pct != null ? `${primaryNvme.wear_pct}%` : "—"],
-      ["Available spare", primaryNvme.avail_spare_pct != null ? `${primaryNvme.avail_spare_pct}%` : "—"],
-      ["Data written", formatGB(primaryNvme.data_written_gb)],
-      ["Data read", formatGB(primaryNvme.data_read_gb)],
-      ["Power-on hours", primaryNvme.power_on_hours != null ? `${primaryNvme.power_on_hours.toLocaleString()} h` : "—"],
-      ["Power cycles", primaryNvme.power_cycles != null ? primaryNvme.power_cycles.toLocaleString() : "—"],
-      ["Unsafe shutdowns", primaryNvme.unsafe_shutdowns != null ? primaryNvme.unsafe_shutdowns.toLocaleString() : "—"],
-      ["Media errors", primaryNvme.media_errors != null ? String(primaryNvme.media_errors) : "0"],
-    ]);
-  } else {
-    smartEl.replaceChildren();
-  }
-
-  // Power Profiles & Memory
-  const profEl = document.getElementById("hl-profiles-list");
-  profEl.replaceChildren();
-  const profiles = sys.power_profiles || [];
-  if (!profiles.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = "No ACPI platform profile data available.";
-    profEl.appendChild(empty);
-  } else {
-    const colorMap = { "low-power": "bar-fill-green", balanced: "bar-fill", performance: "bar-fill-peach" };
-    for (const p of profiles) {
-      const row = document.createElement("div");
-      row.className = "bar-row";
-      const head = document.createElement("div");
-      head.className = "bar-row-head";
-      const lbl = document.createElement("span");
-      lbl.className = "bar-row-label";
-      lbl.textContent = formatProfileName(p.profile);
-      const val = document.createElement("span");
-      val.className = "bar-row-val tabular";
-      val.textContent = `${p.share_pct.toFixed(0)}% (${p.samples})`;
-      head.append(lbl, val);
-      const track = document.createElement("div");
-      track.className = "bar-track";
-      const fill = document.createElement("div");
-      fill.className = `bar-fill ${colorMap[p.profile] || "bar-fill-mauve"}`;
-      fill.style.inlineSize = `${Math.min(100, Math.max(3, p.share_pct))}%`;
-      track.appendChild(fill);
-      row.append(head, track);
-      profEl.appendChild(row);
-    }
-  }
-
-  renderKVGrid(document.getElementById("hl-mem-grid"), [
-    ["RAM now", mem.current_used_gb != null && mem.total_gb != null ? `${mem.current_used_gb.toFixed(1)} / ${mem.total_gb.toFixed(1)} GB` : "—"],
-    ["Avg / Peak RAM", mem.avg_used_gb != null ? `${mem.avg_used_gb.toFixed(1)} / ${(mem.peak_used_gb ?? mem.avg_used_gb).toFixed(1)} GB` : "—"],
-    ["Swap / zram", mem.swap_total_gb != null ? `${mem.swap_total_gb.toFixed(1)} GB total` : "—"],
-    ["15m load avg", cur.load_avg_15m != null ? cur.load_avg_15m.toFixed(2) : "—"],
-  ]);
-}
-
-function renderSystemView(data) {
-  const sys = data.system;
-  if (!sys) return;
-  const hw = sys.hardware || {};
-  const up = sys.uptime || {};
-
-  document.getElementById("sys-machine-sub").textContent =
-    [hw.vendor, hw.device_model, hw.hostname ? `(${hw.hostname})` : null].filter(Boolean).join(" · ") || "Linux";
-
-  const coreStr = hw.cpu_physical_cores
-    ? `${hw.cpu_physical_cores}C / ${hw.cpu_logical_cores}T`
-    : `${hw.cpu_logical_cores || "?"} threads`;
-  const driveSummary = (hw.drives || [])
-    .map((d) => `${d.model} (${d.size_gb} GB ${d.kind})`)
-    .join(", ");
-
-  renderKVGrid(document.getElementById("sys-dossier-grid"), [
-    ["Model", [hw.vendor, hw.device_model, hw.product_code ? `(${hw.product_code})` : null].filter(Boolean).join(" ")],
-    ["Operating System", hw.os_pretty || hw.os_name],
-    ["Kernel", `${hw.kernel || "—"} (${hw.arch || ""})`],
-    ["BIOS / UEFI", [hw.bios_version, hw.bios_date].filter(Boolean).join(" · ") || "—"],
-    ["Processor", `${hw.cpu_model || "—"} · ${coreStr}`],
-    ["Graphics", (hw.gpus || []).join(" · ") || "—"],
-    ["Memory", hw.mem_total_mb ? `${(hw.mem_total_mb / 1024).toFixed(1)} GB RAM${hw.swap_total_mb ? ` · ${(hw.swap_total_mb / 1024).toFixed(1)} GB swap` : ""}` : "—"],
-    ["Storage", driveSummary || "—"],
-  ]);
-
-  // System Change Log
-  const evEl = document.getElementById("sys-events-list");
-  evEl.replaceChildren();
-  const events = sys.events || [];
-  if (!events.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = "No kernel, BIOS, OS updates, or reboots logged yet. Changes are recorded automatically on each snapshot.";
-    evEl.appendChild(empty);
-  } else {
-    const badgeClass = {
-      kernel: "badge-battery",
-      bios: "badge-asleep",
-      os: "badge-charge",
-      reboot: "badge-battery",
-    };
-    for (const ev of events.slice(0, 15)) {
-      const row = document.createElement("div");
-      row.className = "event-row";
-      const main = document.createElement("div");
-      main.className = "event-main";
-      const badge = document.createElement("span");
-      badge.className = `badge ${badgeClass[ev.kind] || "badge-battery"}`;
-      badge.textContent = ev.kind;
-      const text = document.createElement("span");
-      text.className = "event-text";
-      text.textContent = ev.summary;
-      main.append(badge, text);
-      const tm = document.createElement("span");
-      tm.className = "event-time tabular";
-      tm.textContent = formatDateTime(ev.ts);
-      row.append(main, tm);
-      evEl.appendChild(row);
-    }
-  }
-}
-
-// --- Digital Wellbeing & Antigravity AI Usage Rendering ---
-
-function formatTokens(n) {
-  if (n == null || !Number.isFinite(n)) return "—";
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
-  if (n >= 100_000_000) return `${Math.round(n / 1_000_000)}M`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 10_000) return `${Math.round(n / 1_000)}K`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(Math.round(n));
-}
-
-function formatUSD(val, { compact = false } = {}) {
-  if (val == null || !Number.isFinite(val)) return "—";
-  if (compact) return `~$${val >= 100 ? Math.round(val) : val.toFixed(val >= 10 ? 0 : 1)}`;
-  return `~$${val.toFixed(2)}`;
-}
+// --- Shared Compact Bar Chart ---
 
 function computeNiceAxisScale(rawMax, unit = "number") {
   const safeMax = Math.max(rawMax, 1);
@@ -1546,8 +966,7 @@ function renderCompactBarChart({ svgId, wrapId, tooltipId, items, getValue, getL
     return;
   }
 
-  const W = 430;
-  const H = 190;
+  const W = 430, H = 190;
   const pad = { left: 40, right: 12, top: 14, bottom: 26 };
   const pw = W - pad.left - pad.right;
   const ph = H - pad.top - pad.bottom;
@@ -1591,10 +1010,7 @@ function renderCompactBarChart({ svgId, wrapId, tooltipId, items, getValue, getL
     hit.addEventListener("pointermove", (e) => {
       tooltip.textContent = formatTooltip(it);
       tooltip.hidden = false;
-      const wRect = wrap.getBoundingClientRect();
-      const leftPx = Math.min(wRect.width - 155, Math.max(8, e.clientX - wRect.left + 10));
-      tooltip.style.left = `${leftPx}px`;
-      tooltip.style.top = "8px";
+      positionTooltip(tooltip, wrap, e.clientX, 8);
     });
     hit.addEventListener("pointerleave", () => {
       tooltip.hidden = true;
@@ -1602,7 +1018,6 @@ function renderCompactBarChart({ svgId, wrapId, tooltipId, items, getValue, getL
 
     svg.append(rect, hit);
 
-    // Sparse x-axis labels so they never collide
     const step = items.length <= 7 ? 1 : items.length <= 16 ? 3 : 6;
     if (idx === 0 || idx === items.length - 1 || idx % step === 0) {
       svg.appendChild(svgEl("text", {
@@ -1615,6 +1030,8 @@ function renderCompactBarChart({ svgId, wrapId, tooltipId, items, getValue, getL
   });
 }
 
+// --- Digital Wellbeing View ---
+
 function renderWellbeingView(data) {
   const wb = data.wellbeing;
   if (!wb || !wb.available) {
@@ -1623,14 +1040,12 @@ function renderWellbeingView(data) {
     return;
   }
 
-  // Overview card (matching icon pills)
   document.getElementById("ov-wb-today").textContent = formatDuration(wb.today_s);
   renderMetaItems(document.getElementById("ov-wb-sub"), [
     { icon: "clock", value: wb.avg_daily_s ? `${formatDuration(wb.avg_daily_s)}/d` : null, title: "Daily average screen time" },
     { icon: "blocks", value: wb.today_sessions ? String(wb.today_sessions) : null, title: "Active focus blocks today" },
   ]);
 
-  // Top strip
   document.getElementById("wb-today").textContent = formatDuration(wb.today_s);
   document.getElementById("wb-daily-avg").textContent =
     wb.avg_daily_s ? `Avg ${formatDuration(wb.avg_daily_s)}/d · ${wb.days_active}d` : "—";
@@ -1644,7 +1059,6 @@ function renderWellbeingView(data) {
   if (wb.peak_hour != null) lateSub.push(`peak ${String(wb.peak_hour).padStart(2, "0")}–${String((wb.peak_hour + 1) % 24).padStart(2, "0")}h`);
   document.getElementById("wb-peak-hour").textContent = lateSub.join(" · ");
 
-  // Daily bar chart
   renderCompactBarChart({
     svgId: "wb-daily-svg",
     wrapId: "wb-daily-wrap",
@@ -1658,7 +1072,6 @@ function renderWellbeingView(data) {
     emptyText: "No screen time recorded in this range.",
   });
 
-  // Hourly rhythm chart
   renderCompactBarChart({
     svgId: "wb-hour-svg",
     wrapId: "wb-hour-wrap",
@@ -1673,7 +1086,6 @@ function renderWellbeingView(data) {
     emptyText: "No hourly activity recorded yet.",
   });
 
-  // Recent active blocks
   const blocksEl = document.getElementById("wb-blocks-list");
   blocksEl.replaceChildren();
   const blocks = wb.recent_blocks || [];
@@ -1682,36 +1094,39 @@ function renderWellbeingView(data) {
     empty.className = "empty-state";
     empty.textContent = "No active sessions in this range.";
     blocksEl.appendChild(empty);
-  } else {
-    for (const b of blocks) {
-      const row = document.createElement("div");
-      row.className = "event-row";
-      const main = document.createElement("div");
-      main.className = "event-main";
-      if (b.ongoing) {
-        const badge = document.createElement("span");
-        badge.className = "badge badge-charge";
-        badge.textContent = "active";
-        main.appendChild(badge);
-      } else {
-        const iconWrap = document.createElement("span");
-        iconWrap.innerHTML = ICONS.clock;
-        main.appendChild(iconWrap);
-      }
-      const text = document.createElement("span");
-      text.className = "event-text tabular";
-      text.textContent = b.ongoing
-        ? `${formatDateTime(b.start_ts)} → now`
-        : `${formatDateTime(b.start_ts)} → ${formatTime(b.end_ts)}`;
-      main.appendChild(text);
-      const tm = document.createElement("span");
-      tm.className = "event-time tabular";
-      tm.textContent = formatDuration(b.duration_s);
-      row.append(main, tm);
-      blocksEl.appendChild(row);
+    return;
+  }
+
+  for (const b of blocks) {
+    const row = document.createElement("div");
+    row.className = "event-row";
+    const main = document.createElement("div");
+    main.className = "event-main";
+    if (b.ongoing) {
+      const badge = document.createElement("span");
+      badge.className = "badge badge-charge";
+      badge.textContent = "active";
+      main.appendChild(badge);
+    } else {
+      const iconWrap = document.createElement("span");
+      iconWrap.innerHTML = ICONS.clock;
+      main.appendChild(iconWrap);
     }
+    const text = document.createElement("span");
+    text.className = "event-text tabular";
+    text.textContent = b.ongoing
+      ? `${formatDateTime(b.start_ts)} → now`
+      : `${formatDateTime(b.start_ts)} → ${formatTime(b.end_ts)}`;
+    main.appendChild(text);
+    const tm = document.createElement("span");
+    tm.className = "event-time tabular";
+    tm.textContent = formatDuration(b.duration_s);
+    row.append(main, tm);
+    blocksEl.appendChild(row);
   }
 }
+
+// --- Antigravity AI Usage View ---
 
 function renderAIUsageView(data) {
   const ai = data.ai_usage;
@@ -1721,39 +1136,32 @@ function renderAIUsageView(data) {
     return;
   }
 
-  // Overview card (single crisp hero value + muted unit matching Battery & Screen Time)
   const quotaGroups = ai.quota?.groups || [];
   const primaryQuota = quotaGroups[0];
   const fiveH = primaryQuota?.buckets?.find((b) => b.window === "5h");
   const weekly = primaryQuota?.buckets?.find((b) => b.window === "weekly");
   const aiMain = document.getElementById("ov-ai-tokens");
   const aiUnit = document.getElementById("ov-ai-unit");
-  const aiSub = document.getElementById("ov-ai-sub");
-
-  const tokenItems = [
-    { icon: "tokIn", value: formatTokens(ai.input_tokens), title: "Input tokens" },
-    { icon: "tokCache", value: formatTokens(ai.cache_read_tokens), title: `Cache read tokens (${ai.cache_hit_pct.toFixed(0)}% hit)` },
-    { icon: "tokOut", value: formatTokens(ai.output_tokens), title: "Output tokens" },
-  ];
 
   if (fiveH?.remaining_pct != null && weekly?.remaining_pct != null) {
     aiMain.textContent = `${Math.round(fiveH.remaining_pct)}% / ${Math.round(weekly.remaining_pct)}%`;
     aiUnit.textContent = ai.est_cost_usd > 0 ? formatUSD(ai.est_cost_usd, { compact: true }) : "";
     aiUnit.title = "Estimated API-equivalent value in range";
     aiMain.title = "5-hour remaining / Weekly remaining";
-  } else if (fiveH?.remaining_pct != null) {
-    aiMain.textContent = `${Math.round(fiveH.remaining_pct)}%`;
-    aiUnit.textContent = ai.est_cost_usd > 0 ? formatUSD(ai.est_cost_usd, { compact: true }) : "left";
-  } else if (weekly?.remaining_pct != null) {
-    aiMain.textContent = `${Math.round(weekly.remaining_pct)}%`;
+  } else if (fiveH?.remaining_pct != null || weekly?.remaining_pct != null) {
+    const pct = fiveH?.remaining_pct ?? weekly.remaining_pct;
+    aiMain.textContent = `${Math.round(pct)}%`;
     aiUnit.textContent = ai.est_cost_usd > 0 ? formatUSD(ai.est_cost_usd, { compact: true }) : "left";
   } else {
     aiMain.textContent = ai.est_cost_usd > 0 ? formatUSD(ai.est_cost_usd) : formatTokens(ai.total_tokens);
     aiUnit.textContent = ai.est_cost_usd > 0 ? "API est." : "tokens";
   }
-  renderMetaItems(aiSub, tokenItems);
+  renderMetaItems(document.getElementById("ov-ai-sub"), [
+    { icon: "tokIn", value: formatTokens(ai.input_tokens), title: "Input tokens" },
+    { icon: "tokCache", value: formatTokens(ai.cache_read_tokens), title: `Cache read tokens (${ai.cache_hit_pct.toFixed(0)}% hit)` },
+    { icon: "tokOut", value: formatTokens(ai.output_tokens), title: "Output tokens" },
+  ]);
 
-  // Account Quota panel (from agy usage --json)
   const quotaPanel = document.getElementById("ai-quota-panel");
   const quotaWrap = document.getElementById("ai-quota-groups");
   if (quotaGroups.length) {
@@ -1772,15 +1180,6 @@ function renderAIUsageView(data) {
 
       for (const b of g.buckets || []) {
         const pct = b.remaining_pct ?? 0;
-        const row = document.createElement("div");
-        row.className = "bar-row";
-        const head = document.createElement("div");
-        head.className = "bar-row-head";
-        const lbl = document.createElement("span");
-        lbl.className = "bar-row-label";
-        lbl.textContent = b.window === "5h" ? "5h" : b.window === "weekly" ? "Weekly" : b.name;
-        const val = document.createElement("span");
-        val.className = "bar-row-val tabular";
         const fc = b.forecast;
         let statusTxt = b.reset_ts ? ` · ↻ ${formatSmartTime(b.reset_ts)}` : "";
         if (fc?.will_run_out && fc.runout_ts) {
@@ -1788,26 +1187,21 @@ function renderAIUsageView(data) {
         } else if (fc && fc.projected_end_pct != null) {
           statusTxt = ` · ↻ ~${Math.round(fc.projected_end_pct)}%`;
         }
-        val.textContent = `${Math.round(pct)}%${statusTxt}`;
-        head.append(lbl, val);
-
-        const track = document.createElement("div");
-        track.className = "bar-track";
-        const fill = document.createElement("div");
-        fill.className = `bar-fill ${pct <= 20 ? "bar-fill-peach" : pct <= 50 ? "bar-fill-mauve" : "bar-fill-green"}`;
-        fill.style.inlineSize = `${Math.min(100, Math.max(2, pct))}%`;
-        track.appendChild(fill);
-        if (fc && fc.projected_end_pct != null) {
-          const marker = document.createElement("div");
-          marker.className = `bar-proj-marker${fc.will_run_out ? " bar-proj-marker-warn" : ""}`;
-          marker.style.insetInlineStart = `${Math.min(99, Math.max(1, fc.projected_end_pct))}%`;
-          marker.title = fc.will_run_out && fc.runout_ts
-            ? `Projected 0% around ${formatDateTime(fc.runout_ts)}`
-            : `Projected ~${Math.round(fc.projected_end_pct)}% at reset`;
-          track.appendChild(marker);
-        }
-        row.append(head, track);
-        box.appendChild(row);
+        box.appendChild(createBarRow({
+          label: b.window === "5h" ? "5h" : b.window === "weekly" ? "Weekly" : b.name,
+          value: `${Math.round(pct)}%${statusTxt}`,
+          pct,
+          fillClass: pct <= 20 ? "bar-fill-peach" : pct <= 50 ? "bar-fill-mauve" : "bar-fill-green",
+          marker: fc && fc.projected_end_pct != null
+            ? {
+                pct: fc.projected_end_pct,
+                warn: Boolean(fc.will_run_out),
+                title: fc.will_run_out && fc.runout_ts
+                  ? `Projected 0% around ${formatDateTime(fc.runout_ts)}`
+                  : `Projected ~${Math.round(fc.projected_end_pct)}% at reset`,
+              }
+            : null,
+        }));
       }
       quotaWrap.appendChild(box);
     }
@@ -1816,7 +1210,6 @@ function renderAIUsageView(data) {
     quotaPanel.hidden = true;
   }
 
-  // Token breakdown strip (Input, Cache read, Output)
   const tot = ai.total_tokens || 0;
   const pctOf = (n) => (tot > 0 ? `${((n / tot) * 100).toFixed(1)}%` : "—");
   document.getElementById("ai-input-tokens").textContent = formatTokens(ai.input_tokens);
@@ -1843,7 +1236,6 @@ function renderAIUsageView(data) {
   const topModel = (ai.models || [])[0];
   document.getElementById("ai-top-model").textContent = topModel ? `★ ${topModel.model}` : "—";
 
-  // Daily AI tokens chart
   renderCompactBarChart({
     svgId: "ai-daily-svg",
     wrapId: "ai-daily-wrap",
@@ -1858,7 +1250,6 @@ function renderAIUsageView(data) {
     emptyText: "No AI activity recorded in this range.",
   });
 
-  // 24h AI rhythm chart
   renderCompactBarChart({
     svgId: "ai-hour-svg",
     wrapId: "ai-hour-wrap",
@@ -1872,7 +1263,6 @@ function renderAIUsageView(data) {
     emptyText: "No hourly AI turns recorded yet.",
   });
 
-  // Models list
   const modelsEl = document.getElementById("ai-models-list");
   modelsEl.replaceChildren();
   const models = ai.models || [];
@@ -1882,57 +1272,32 @@ function renderAIUsageView(data) {
     empty.textContent = "No model usage in this range.";
     modelsEl.appendChild(empty);
   } else {
-    const colors = ["bar-fill-mauve", "bar-fill", "bar-fill-green", "bar-fill-peach"];
+    const colors = ["bar-fill-mauve", "", "bar-fill-green", "bar-fill-peach"];
     models.forEach((m, i) => {
-      const row = document.createElement("div");
-      row.className = "bar-row";
-      const head = document.createElement("div");
-      head.className = "bar-row-head";
-      const lbl = document.createElement("span");
-      lbl.className = "bar-row-label";
-      lbl.textContent = m.model;
-      const val = document.createElement("span");
-      val.className = "bar-row-val tabular";
-      val.textContent = m.est_cost_usd > 0
-        ? `${formatUSD(m.est_cost_usd)} · ${m.share_pct.toFixed(0)}% · ${m.turns}t`
-        : `${formatTokens(m.total_tokens)} (${m.share_pct.toFixed(0)}%) · ${m.turns}t`;
-      head.append(lbl, val);
-      const track = document.createElement("div");
-      track.className = "bar-track";
-      const fill = document.createElement("div");
-      fill.className = `bar-fill ${colors[i % colors.length]}`;
-      fill.style.inlineSize = `${Math.min(100, Math.max(3, m.share_pct))}%`;
-      track.appendChild(fill);
-      row.append(head, track);
-      modelsEl.appendChild(row);
+      modelsEl.appendChild(createBarRow({
+        label: m.model,
+        value: m.est_cost_usd > 0
+          ? `${formatUSD(m.est_cost_usd)} · ${m.share_pct.toFixed(0)}% · ${m.turns}t`
+          : `${formatTokens(m.total_tokens)} (${m.share_pct.toFixed(0)}%) · ${m.turns}t`,
+        pct: m.share_pct,
+        fillClass: colors[i % colors.length],
+        minPct: 3,
+      }));
     });
   }
 
-  // Top tools bars + Workspaces grid
   const toolsEl = document.getElementById("ai-tools-list");
   toolsEl.replaceChildren();
   const tools = (ai.top_tools || []).slice(0, 6);
   const maxTool = tools.length ? tools[0].count : 1;
   for (const t of tools) {
-    const row = document.createElement("div");
-    row.className = "bar-row";
-    const head = document.createElement("div");
-    head.className = "bar-row-head";
-    const lbl = document.createElement("span");
-    lbl.className = "bar-row-label";
-    lbl.textContent = t.name;
-    const val = document.createElement("span");
-    val.className = "bar-row-val tabular";
-    val.textContent = `${t.count.toLocaleString()}×`;
-    head.append(lbl, val);
-    const track = document.createElement("div");
-    track.className = "bar-track";
-    const fill = document.createElement("div");
-    fill.className = "bar-fill bar-fill-green";
-    fill.style.inlineSize = `${Math.min(100, Math.max(4, (t.count / maxTool) * 100))}%`;
-    track.appendChild(fill);
-    row.append(head, track);
-    toolsEl.appendChild(row);
+    toolsEl.appendChild(createBarRow({
+      label: t.name,
+      value: `${t.count.toLocaleString()}×`,
+      pct: (t.count / maxTool) * 100,
+      fillClass: "bar-fill-green",
+      minPct: 4,
+    }));
   }
 
   renderKVGrid(
@@ -1943,7 +1308,6 @@ function renderAIUsageView(data) {
     ])
   );
 
-  // Heaviest conversations responsive table
   const mount = document.getElementById("ai-convs-mount");
   mount.replaceChildren();
   const convs = ai.top_conversations || [];
@@ -1952,51 +1316,54 @@ function renderAIUsageView(data) {
     empty.className = "empty-state";
     empty.textContent = "No conversations in this range.";
     mount.appendChild(empty);
-  } else {
-    const wrap = document.createElement("div");
-    wrap.className = "table-wrapper";
-    wrap.tabIndex = 0;
-    wrap.setAttribute("role", "region");
-    wrap.setAttribute("aria-label", "Heaviest Antigravity conversations");
-
-    const table = document.createElement("table");
-    table.className = "sessions-table";
-    table.style.setProperty("--label-2", '"Workspace"');
-    table.style.setProperty("--label-3", '"Turns"');
-    table.style.setProperty("--label-4", '"Est. API"');
-    table.style.setProperty("--label-5", '"Active"');
-
-    const thead = document.createElement("thead");
-    thead.innerHTML = "<tr><th>Conversation</th><th>Workspace</th><th>Turns</th><th>Est. API</th><th>Active</th></tr>";
-    const tbody = document.createElement("tbody");
-
-    for (const c of convs) {
-      const tr = document.createElement("tr");
-      const th = document.createElement("th");
-      th.className = "conv-title-cell";
-      th.title = c.title;
-      th.textContent = c.title;
-      const tdWs = document.createElement("td");
-      tdWs.textContent = c.workspace || "—";
-      const tdTurns = document.createElement("td");
-      tdTurns.className = "tabular";
-      tdTurns.textContent = `${c.prompts}p / ${c.turns}t`;
-      const tdTok = document.createElement("td");
-      tdTok.className = "tabular";
-      tdTok.textContent = c.est_cost_usd > 0 ? formatUSD(c.est_cost_usd) : formatTokens(c.total_tokens);
-      tdTok.title = `In ${formatTokens(c.input_tokens)} · Cache ${formatTokens(c.cache_read_tokens)} · Out ${formatTokens(c.output_tokens)}`;
-      const tdTime = document.createElement("td");
-      tdTime.className = "tabular";
-      tdTime.textContent = formatDateTime(c.last_ts);
-      tr.append(th, tdWs, tdTurns, tdTok, tdTime);
-      tbody.appendChild(tr);
-    }
-
-    table.append(thead, tbody);
-    wrap.appendChild(table);
-    mount.appendChild(wrap);
+    return;
   }
+
+  const wrap = document.createElement("div");
+  wrap.className = "table-wrapper";
+  wrap.tabIndex = 0;
+  wrap.setAttribute("role", "region");
+  wrap.setAttribute("aria-label", "Heaviest Antigravity conversations");
+
+  const table = document.createElement("table");
+  table.className = "sessions-table";
+  table.style.setProperty("--label-2", '"Workspace"');
+  table.style.setProperty("--label-3", '"Turns"');
+  table.style.setProperty("--label-4", '"Est. API"');
+  table.style.setProperty("--label-5", '"Active"');
+
+  const thead = document.createElement("thead");
+  thead.innerHTML = "<tr><th>Conversation</th><th>Workspace</th><th>Turns</th><th>Est. API</th><th>Active</th></tr>";
+  const tbody = document.createElement("tbody");
+
+  for (const c of convs) {
+    const tr = document.createElement("tr");
+    const th = document.createElement("th");
+    th.className = "conv-title-cell";
+    th.title = c.title;
+    th.textContent = c.title;
+    const tdWs = document.createElement("td");
+    tdWs.textContent = c.workspace || "—";
+    const tdTurns = document.createElement("td");
+    tdTurns.className = "tabular";
+    tdTurns.textContent = `${c.prompts}p / ${c.turns}t`;
+    const tdTok = document.createElement("td");
+    tdTok.className = "tabular";
+    tdTok.textContent = c.est_cost_usd > 0 ? formatUSD(c.est_cost_usd) : formatTokens(c.total_tokens);
+    tdTok.title = `In ${formatTokens(c.input_tokens)} · Cache ${formatTokens(c.cache_read_tokens)} · Out ${formatTokens(c.output_tokens)}`;
+    const tdTime = document.createElement("td");
+    tdTime.className = "tabular";
+    tdTime.textContent = formatDateTime(c.last_ts);
+    tr.append(th, tdWs, tdTurns, tdTok, tdTime);
+    tbody.appendChild(tr);
+  }
+
+  table.append(thead, tbody);
+  wrap.appendChild(table);
+  mount.appendChild(wrap);
 }
+
+// --- Combined 5h & Weekly Quota Runway Chart ---
 
 function renderCombinedQuotaRunway(group) {
   const svg = document.getElementById("ai-runway-svg");
@@ -2007,10 +1374,8 @@ function renderCombinedQuotaRunway(group) {
   summaryEl.replaceChildren();
   tooltip.hidden = true;
 
-  const b5 = group?.buckets?.find((b) => b.window === "5h");
-  const bWk = group?.buckets?.find((b) => b.window === "weekly");
-  const fc5 = b5?.forecast || null;
-  const fcWk = bWk?.forecast || null;
+  const fc5 = group?.buckets?.find((b) => b.window === "5h")?.forecast || null;
+  const fcWk = group?.buckets?.find((b) => b.window === "weekly")?.forecast || null;
 
   if (!fc5 && !fcWk) {
     svg.appendChild(svgEl("text", { x: 450, y: 110, "text-anchor": "middle", class: "chart-axis-text" }, "Full (100%) — no active reset window yet."));
@@ -2023,8 +1388,7 @@ function renderCombinedQuotaRunway(group) {
   const tEnd = Math.min(nowTs + 36 * 3600, maxResetTs);
   const totalSpan = Math.max(1800, tEnd - tStart);
 
-  const W = 900;
-  const H = 215;
+  const W = 900, H = 215;
   const pad = { left: 42, right: 16, top: 20, bottom: 26 };
   const pw = W - pad.left - pad.right;
   const ph = H - pad.top - pad.bottom;
@@ -2032,43 +1396,79 @@ function renderCombinedQuotaRunway(group) {
   const xOf = (ts) => pad.left + Math.max(0, Math.min(1, (ts - tStart) / totalSpan)) * pw;
   const yOf = (pct) => pad.top + ((100 - Math.max(0, Math.min(100, pct))) / 100) * ph;
 
-  // Helpers to evaluate 5h and weekly % at any timestamp ts (never projecting past reset)
+  // Helpers to evaluate recorded past points and clip polylines cleanly to [tStart, nowTs]
+  const RESET_JUMP_PCT = 5;
+  const normalizeResetSteps = (pts) => {
+    if (!pts || pts.length < 2) return pts || [];
+    const out = [pts[0]];
+    for (let i = 1; i < pts.length; i++) {
+      const prev = out[out.length - 1];
+      const cur = pts[i];
+      if (cur.ts > prev.ts && cur.remaining_pct - prev.remaining_pct >= RESET_JUMP_PCT) {
+        out.push({ ts: cur.ts, remaining_pct: prev.remaining_pct });
+      }
+      out.push(cur);
+    }
+    return out;
+  };
+
+  const evalPastPoints = (pts, ts) => {
+    if (!pts.length || ts < pts[0].ts) return null;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      if (a.ts === b.ts) continue;
+      if (a.ts <= ts && ts < b.ts) {
+        return a.remaining_pct + ((ts - a.ts) / (b.ts - a.ts)) * (b.remaining_pct - a.remaining_pct);
+      }
+    }
+    return pts[pts.length - 1].remaining_pct;
+  };
+
+  const buildPastPolyline = (pts, endPct) => {
+    if (!pts.length) return [];
+    const clipped = [];
+    if (pts[0].ts < tStart) {
+      const startVal = evalPastPoints(pts, tStart);
+      if (startVal != null) clipped.push({ ts: tStart, remaining_pct: startVal });
+    }
+    for (const p of pts) {
+      if (p.ts < tStart || p.ts > nowTs) continue;
+      if (p.ts === tStart && clipped.length) {
+        clipped[clipped.length - 1] = { ts: tStart, remaining_pct: p.remaining_pct };
+      } else {
+        clipped.push(p);
+      }
+    }
+    if (clipped.length && clipped[clipped.length - 1].ts < nowTs) {
+      clipped.push({ ts: nowTs, remaining_pct: endPct });
+    }
+    return clipped;
+  };
+
+  const normPts5 = normalizeResetSteps(fc5?.points || []);
+  const normPtsWk = normalizeResetSteps(fcWk?.points || []);
+
   const eval5h = (ts) => {
     if (!fc5 || ts > fc5.reset_ts) return null;
-    if (ts <= nowTs) {
-      const pts = fc5.points || [];
-      if (!pts.length) return fc5.remaining_pct;
-      if (ts <= pts[0].ts) return 100;
-      for (let i = 0; i < pts.length - 1; i++) {
-        if (pts[i].ts <= ts && ts <= pts[i + 1].ts) {
-          const seg = Math.max(1, pts[i + 1].ts - pts[i].ts);
-          return pts[i].remaining_pct + ((ts - pts[i].ts) / seg) * (pts[i + 1].remaining_pct - pts[i].remaining_pct);
-        }
-      }
-      return fc5.remaining_pct;
-    }
-    const hrs = (ts - nowTs) / 3600;
-    return Math.max(0, fc5.remaining_pct - fc5.burn_pct_per_hr * hrs);
+    if (ts <= nowTs) return normPts5.length ? evalPastPoints(normPts5, ts) : fc5.remaining_pct;
+    return Math.max(0, fc5.remaining_pct - fc5.burn_pct_per_hr * ((ts - nowTs) / 3600));
   };
 
   const evalWeekly = (ts) => {
     if (!fcWk || ts > fcWk.reset_ts) return null;
     if (ts <= nowTs) {
-      const hrsBack = (nowTs - ts) / 3600;
-      return Math.min(100, fcWk.remaining_pct + fcWk.burn_pct_per_hr * hrsBack);
+      if (normPtsWk.length >= 2) return evalPastPoints(normPtsWk, ts);
+      return Math.min(100, fcWk.remaining_pct + fcWk.burn_pct_per_hr * ((nowTs - ts) / 3600));
     }
-    const hrs = (ts - nowTs) / 3600;
-    return Math.max(0, fcWk.remaining_pct - fcWk.burn_pct_per_hr * hrs);
+    return Math.max(0, fcWk.remaining_pct - fcWk.burn_pct_per_hr * ((ts - nowTs) / 3600));
   };
 
-  // Grid lines (0%, 25%, 50%, 75%, 100%)
   for (const pct of [0, 25, 50, 75, 100]) {
     const y = yOf(pct);
     svg.appendChild(svgEl("line", { x1: pad.left, y1: y, x2: W - pad.right, y2: y, class: "chart-grid-line" }));
     svg.appendChild(svgEl("text", { x: pad.left - 8, y: y + 3.5, "text-anchor": "end", class: "chart-axis-text" }, `${pct}%`));
   }
 
-  // Vertical "Now" marker
   const nowX = xOf(nowTs);
   const firstResetX = fc5 && fc5.reset_ts <= tEnd ? xOf(fc5.reset_ts) : Infinity;
   const labelsClose = firstResetX - nowX < 85;
@@ -2083,11 +1483,13 @@ function renderCombinedQuotaRunway(group) {
     class: "chart-axis-text",
   }, "Now"));
 
-  // 1) Draw Weekly line (solid up to Now, dashed projected up to min(reset_ts, tEnd); nothing after reset)
   if (fcWk) {
-    const wkPastD = `M${xOf(tStart).toFixed(1)},${yOf(evalWeekly(tStart)).toFixed(1)} L${nowX.toFixed(1)},${yOf(fcWk.remaining_pct).toFixed(1)}`;
+    const wkPastPts = buildPastPolyline(normPtsWk, fcWk.remaining_pct);
+    const wkPastD = wkPastPts.length >= 2
+      ? wkPastPts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.ts).toFixed(1)},${yOf(p.remaining_pct).toFixed(1)}`).join(" ")
+      : `M${xOf(tStart).toFixed(1)},${yOf(evalWeekly(tStart) ?? fcWk.remaining_pct).toFixed(1)} L${nowX.toFixed(1)},${yOf(fcWk.remaining_pct).toFixed(1)}`;
     svg.appendChild(svgEl("path", {
-      d: wkPastD, fill: "none", stroke: "var(--accent-mauve)", "stroke-width": 2.4, "stroke-linecap": "round",
+      d: wkPastD, fill: "none", stroke: "var(--accent-mauve)", "stroke-width": 2.4, "stroke-linejoin": "round", "stroke-linecap": "round",
     }));
 
     const wkEndTs = Math.min(fcWk.reset_ts, tEnd);
@@ -2105,9 +1507,8 @@ function renderCombinedQuotaRunway(group) {
     svg.appendChild(svgEl("circle", { cx: nowX, cy: yOf(fcWk.remaining_pct), r: 4, fill: "var(--accent-mauve)" }));
   }
 
-  // 2) Draw 5-Hour line (solid recorded up to Now, dashed projected up to reset_ts; nothing after reset)
   if (fc5) {
-    const pts5 = fc5.points || [];
+    const pts5 = buildPastPolyline(normPts5, fc5.remaining_pct);
     if (pts5.length >= 2) {
       const dPast = pts5.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.ts).toFixed(1)},${yOf(p.remaining_pct).toFixed(1)}`).join(" ");
       svg.appendChild(svgEl("path", {
@@ -2121,7 +1522,6 @@ function renderCombinedQuotaRunway(group) {
     if (fc5.will_run_out && fc5.runout_ts && fc5.runout_ts < firstEndTs) {
       futureCmds.push(`L${xOf(fc5.runout_ts).toFixed(1)},${yOf(0).toFixed(1)}`);
       futureCmds.push(`L${xOf(firstEndTs).toFixed(1)},${yOf(0).toFixed(1)}`);
-      endPct5 = 0;
     } else {
       endPct5 = Math.max(0, fc5.remaining_pct - fc5.burn_pct_per_hr * ((firstEndTs - nowTs) / 3600));
       futureCmds.push(`L${xOf(firstEndTs).toFixed(1)},${yOf(endPct5).toFixed(1)}`);
@@ -2129,17 +1529,11 @@ function renderCombinedQuotaRunway(group) {
 
     const stroke5 = fc5.will_run_out ? "var(--accent-peach)" : "var(--accent-battery)";
     svg.appendChild(svgEl("path", {
-      d: futureCmds.join(" "),
-      fill: "none",
-      stroke: stroke5,
-      "stroke-width": 1.9,
-      "stroke-dasharray": "5 4",
-      "stroke-linejoin": "round",
-      opacity: 0.88,
+      d: futureCmds.join(" "), fill: "none", stroke: stroke5,
+      "stroke-width": 1.9, "stroke-dasharray": "5 4", "stroke-linejoin": "round", opacity: 0.88,
     }));
     svg.appendChild(svgEl("circle", { cx: nowX, cy: yOf(fc5.remaining_pct), r: 4.5, fill: "var(--accent-battery)" }));
 
-    // Mark the 5h reset boundary where the 5h line stops (no continuation after reset)
     const resetX = xOf(firstEndTs);
     const resetNearRight = W - pad.right - resetX < 75;
     svg.appendChild(svgEl("line", {
@@ -2155,11 +1549,9 @@ function renderCombinedQuotaRunway(group) {
     }, `Resets ${formatTime(fc5.reset_ts)}`));
   }
 
-  // 3) Draw Weekly endpoint callout pill ON TOP of both lines so nothing cuts through the text
   if (fcWk) {
     const wkEndTs = Math.min(fcWk.reset_ts, tEnd);
-    const wkEndPct = evalWeekly(wkEndTs);
-    const wkEndY = yOf(wkEndPct);
+    const wkEndY = yOf(evalWeekly(wkEndTs));
     const wkEndColor = fcWk.will_run_out ? "var(--accent-peach)" : "var(--accent-mauve)";
     const wkEndLabel = fcWk.will_run_out && fcWk.runout_ts
       ? `0% · ${formatSmartTime(fcWk.runout_ts, nowTs)}`
@@ -2171,28 +1563,16 @@ function renderCombinedQuotaRunway(group) {
     const pillY = Math.max(pad.top + 2, Math.min(H - pad.bottom - pillH - 2, wkEndY - pillH / 2));
 
     svg.appendChild(svgEl("rect", {
-      x: pillX.toFixed(1),
-      y: pillY.toFixed(1),
-      width: pillW.toFixed(1),
-      height: pillH,
-      rx: 6,
-      fill: "var(--surface)",
-      stroke: wkEndColor,
-      "stroke-width": 1,
-      "stroke-opacity": 0.45,
+      x: pillX.toFixed(1), y: pillY.toFixed(1), width: pillW.toFixed(1), height: pillH,
+      rx: 6, fill: "var(--surface)", stroke: wkEndColor, "stroke-width": 1, "stroke-opacity": 0.45,
     }));
     svg.appendChild(svgEl("text", {
-      x: (pillX + pillW / 2).toFixed(1),
-      y: (pillY + 13.5).toFixed(1),
-      "text-anchor": "middle",
-      fill: wkEndColor,
-      "font-size": 10.5,
-      "font-weight": 700,
+      x: (pillX + pillW / 2).toFixed(1), y: (pillY + 13.5).toFixed(1),
+      "text-anchor": "middle", fill: wkEndColor, "font-size": 10.5, "font-weight": 700,
     }, wkEndLabel));
     svg.appendChild(svgEl("circle", { cx: endX, cy: wkEndY, r: 4, fill: wkEndColor }));
   }
 
-  // X-axis ticks snapped to clean local hour boundaries based on visible span
   const tickStepH = totalSpan <= 8 * 3600 ? 1 : totalSpan <= 16 * 3600 ? 2 : 6;
   const startDt = new Date(tStart * 1000);
   const firstTick = new Date(
@@ -2211,21 +1591,15 @@ function renderCombinedQuotaRunway(group) {
     const tx = xOf(ts);
     if (tx < pad.left + 20 || tx > W - pad.right - 20) continue;
     const isMidnight = d.getHours() === 0;
-    const label = isMidnight ? shortDateFmt.format(d) : `${String(d.getHours()).padStart(2, "0")}:00`;
     svg.appendChild(svgEl("text", {
-      x: tx.toFixed(1),
-      y: H - 6,
-      "text-anchor": "middle",
-      class: "chart-axis-text",
-      "font-weight": isMidnight ? 700 : null,
-    }, label));
+      x: tx.toFixed(1), y: H - 6, "text-anchor": "middle",
+      class: "chart-axis-text", "font-weight": isMidnight ? 700 : null,
+    }, isMidnight ? shortDateFmt.format(d) : `${String(d.getHours()).padStart(2, "0")}:00`));
   }
 
-  // Interactive hover across the visible runway (stopping at reset)
   const hoverLine = svgEl("line", { x1: 0, y1: pad.top, x2: 0, y2: H - pad.bottom, class: "chart-hover-line", visibility: "hidden" });
-  svg.appendChild(hoverLine);
-  const overlay = svgEl("rect", { x: pad.left, y: pad.top, width: pw, height: ph, fill: "transparent" });
-  svg.appendChild(overlay);
+  const overlay = svgEl("rect", { x: pad.left, y: pad.top, width: pw, height: ph, fill: "transparent", style: "cursor: crosshair;" });
+  svg.append(hoverLine, overlay);
 
   overlay.addEventListener("pointermove", (e) => {
     const rect = svg.getBoundingClientRect();
@@ -2243,10 +1617,7 @@ function renderCombinedQuotaRunway(group) {
     if (vWk != null) lines.push(`Weekly: ${vWk.toFixed(0)}%`);
     tooltip.textContent = lines.join("\n");
     tooltip.hidden = false;
-    const wRect = wrap.getBoundingClientRect();
-    const leftPx = Math.min(wRect.width - 175, Math.max(8, e.clientX - wRect.left + 12));
-    tooltip.style.left = `${leftPx}px`;
-    tooltip.style.top = "8px";
+    positionTooltip(tooltip, wrap, e.clientX, 8);
   });
 
   overlay.addEventListener("pointerleave", () => {
@@ -2254,14 +1625,10 @@ function renderCombinedQuotaRunway(group) {
     tooltip.hidden = true;
   });
 
-  // Concise pacing summary for both windows
-  const formatPaceWindow = (secs, fallback) => {
-    if (!secs) return fallback;
-    return `${Math.round(secs / 3600)}h pace`;
-  };
+  const formatPace = (secs, fallback) => (secs ? `${Math.round(secs / 3600)}h pace` : fallback);
   const notes = [];
   if (fc5) {
-    const pace5 = formatPaceWindow(fc5.burn_window_s, "5h pace");
+    const pace5 = formatPace(fc5.burn_window_s, "5h pace");
     notes.push(
       fc5.will_run_out && fc5.runout_ts
         ? `5h · ${fc5.burn_pct_per_hr.toFixed(1)}%/hr (${pace5}) → 0% ~${formatTime(fc5.runout_ts)} · ↻ ${formatTime(fc5.reset_ts)}`
@@ -2269,7 +1636,7 @@ function renderCombinedQuotaRunway(group) {
     );
   }
   if (fcWk) {
-    const paceWk = formatPaceWindow(fcWk.burn_window_s, "24h pace");
+    const paceWk = formatPace(fcWk.burn_window_s, "24h pace");
     notes.push(
       fcWk.will_run_out && fcWk.runout_ts
         ? `7d · ${(fcWk.burn_pct_per_hr * 24).toFixed(1)}%/d (${paceWk}) → 0% ~${formatDateTime(fcWk.runout_ts)} · ↻ ${formatDateTime(fcWk.reset_ts)}`
@@ -2289,7 +1656,7 @@ async function loadDashboard({ animate = false } = {}) {
   const range = encodeURIComponent(state.range);
   try {
     let resp = await fetch(`/data/dashboard-${range}.json`, { cache: "no-store" });
-    let isStatic = resp.ok;
+    const isStatic = resp.ok;
     if (!resp.ok) {
       resp = await fetch(`/api/dashboard?range=${range}`, { cache: "no-store" });
     }
@@ -2312,15 +1679,7 @@ async function loadDashboard({ animate = false } = {}) {
       renderTimeline(data);
       renderWellbeingView(data);
       renderAIUsageView(data);
-
-      const sig = JSON.stringify(
-        (data.sessions || []).map((s) => [s.id, s.end_ts, s.end_pct, s.active_s, s.avg_power_w])
-      ) + `|${state.sessionsFilter}`;
-      if (sig !== state.lastSessionsSig) {
-        state.lastSessionsSig = sig;
-        renderRecentSessions(data);
-        renderTables(data);
-      }
+      renderTables(data);
 
       if (data.stats) {
         const updated = data.generated_ts ? `Updated ${formatTime(data.generated_ts)} · ` : "";
@@ -2340,7 +1699,6 @@ async function loadDashboard({ animate = false } = {}) {
 }
 
 function initControls() {
-  // Restore initial time range from URL query (?range=...)
   const initialRange = parseRouteFromLocation().range;
   if (initialRange !== state.range) {
     state.range = initialRange;
@@ -2353,7 +1711,6 @@ function initControls() {
     btn.addEventListener("click", () => {
       if (btn.dataset.range === state.range) return;
       state.range = btn.dataset.range;
-      state.lastSessionsSig = "";
       document.querySelectorAll(".range-btn").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
       updateBrowserUrl({ replace: true });
       loadDashboard({ animate: true });
@@ -2361,9 +1718,7 @@ function initControls() {
   });
 
   document.querySelectorAll("[data-jump-view]").forEach((card) => {
-    card.addEventListener("click", () => {
-      selectViewByName(card.dataset.jumpView);
-    });
+    card.addEventListener("click", () => selectViewByName(card.dataset.jumpView));
     card.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
@@ -2376,7 +1731,6 @@ function initControls() {
     pill.addEventListener("click", () => {
       if (pill.dataset.filter === state.sessionsFilter) return;
       state.sessionsFilter = pill.dataset.filter;
-      state.lastSessionsSig = "";
       document.querySelectorAll(".filter-pill[data-filter]").forEach((p) => p.setAttribute("aria-pressed", String(p === pill)));
       if (state.data) {
         runViewTransition(() => renderTables(state.data), "data-refresh");
@@ -2385,10 +1739,7 @@ function initControls() {
   });
 
   document.getElementById("btn-export-csv").addEventListener("click", () => {
-    const menu = document.getElementById("app-menu");
-    if (menu && typeof menu.hidePopover === "function") {
-      try { menu.hidePopover(); } catch (_) {}
-    }
+    hideAppMenu();
     if (!state.data?.sessions) return;
     const header = ["id", "kind", "charged_while_asleep", "start_iso", "end_iso", "start_pct", "end_pct", "delta_pct", "active_s", "sleep_s", "avg_power_w", "peak_power_w"];
     const rows = state.data.sessions.map((s) => [
@@ -2415,11 +1766,7 @@ function initControls() {
   });
 
   document.getElementById("btn-refresh").addEventListener("click", async () => {
-    const menu = document.getElementById("app-menu");
-    if (menu && typeof menu.hidePopover === "function") {
-      try { menu.hidePopover(); } catch (_) {}
-    }
-    state.lastSessionsSig = "";
+    hideAppMenu();
     await loadDashboard();
     showToast("Refreshed data");
   });

@@ -19,10 +19,6 @@ def default_gnome_history_path() -> Path:
     return base / "gnome-shell" / "session-active-history.json"
 
 
-def _local_day_key(ts: int) -> str:
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
-
-
 def _local_day_start(ts: int) -> int:
     dt = datetime.fromtimestamp(ts)
     return int(datetime(dt.year, dt.month, dt.day).timestamp())
