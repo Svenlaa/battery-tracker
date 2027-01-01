@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch (_) {}
+  </script>
+  <title>Battery Tracker</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true">
+          <rect x="4" y="9" width="19" height="14" rx="3.5" fill="none" stroke="currentColor" stroke-width="2.4"/>
+          <rect x="25" y="13" width="3" height="6" rx="1.2" fill="currentColor"/>
+          <path d="M14.5 11.8l-3.4 4.8h2.8l-1.1 3.7 3.9-5.3h-2.8z" fill="currentColor"/>
+        </svg>
+        <span class="brand-title">Battery Tracker</span>
+      </div>
+
+      <nav class="view-nav" role="tablist" aria-label="Dashboard views">
+        <button type="button" role="tab" id="nav-overview" aria-selected="true" tabindex="0" data-view="overview">Overview</button>
+        <button type="button" role="tab" id="nav-charging" aria-selected="false" tabindex="-1" data-view="charging">Charging</button>
+        <button type="button" role="tab" id="nav-sessions" aria-selected="false" tabindex="-1" data-view="sessions">Sessions</button>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="range-group" role="group" aria-label="Time range">
+          <button type="button" class="range-btn" data-range="24h">24h</button>
+          <button type="button" class="range-btn" data-range="7d" aria-pressed="true">7d</button>
+          <button type="button" class="range-btn" data-range="30d">30d</button>
+          <button type="button" class="range-btn" data-range="all">All</button>
+        </div>
+
+        <button type="button" id="btn-menu" class="btn-icon" popovertarget="app-menu" aria-label="More actions" title="More actions">
+          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <circle cx="4.5" cy="10" r="1.5" fill="currentColor"/>
+            <circle cx="10" cy="10" r="1.5" fill="currentColor"/>
+            <circle cx="15.5" cy="10" r="1.5" fill="currentColor"/>
+          </svg>
+        </button>
+
+        <div id="app-menu" popover class="menu-popover">
+          <button type="button" id="btn-theme" class="menu-item">
+            <span class="theme-label-dark">Switch to Mocha (dark)</span>
+            <span class="theme-label-light">Switch to Latte (light)</span>
+          </button>
+          <button type="button" id="btn-refresh" class="menu-item">Refresh data</button>
+          <hr class="menu-sep">
+          <button type="button" id="btn-export-csv" class="menu-item">Export CSV</button>
+          <a id="btn-export-json" class="menu-item" href="/data/dashboard-7d.json" download="battery-tracker-7d.json">Export JSON</a>
+          <hr class="menu-sep">
+          <div id="menu-db-info" class="menu-meta tabular">—</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- VIEW 1: OVERVIEW -->
+    <div role="tabpanel" id="view-overview" aria-labelledby="nav-overview">
+      <div class="view-stack">
+        <!-- Two calm answer cards: Battery Life & Charging -->
+        <section class="answer-grid" aria-label="Battery life and charging overview">
+          <article class="answer-card">
+            <div class="answer-eyebrow">
+              <svg class="eyebrow-icon icon-battery" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+                <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/>
+                <path d="M7 16.5h6M10 14v2.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+              </svg>
+              <span>Battery Life</span>
+            </div>
+            <div class="answer-hero-row">
+              <span id="ov-battery-main" class="answer-value tabular">—</span>
+              <span id="ov-battery-unit" class="answer-unit tabular"></span>
+            </div>
+            <div id="ov-battery-meta" class="answer-meta tabular"></div>
+          </article>
+
+          <article class="answer-card">
+            <div class="answer-eyebrow">
+              <svg class="eyebrow-icon icon-charge" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+                <path d="M11.2 2.5L4.8 11h4.6l-.6 6.5 6.4-8.5h-4.6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+              </svg>
+              <span>Charging</span>
+            </div>
+            <div class="answer-hero-row">
+              <span id="ov-charge-main" class="answer-value tabular">—</span>
+              <span id="ov-charge-unit" class="answer-unit tabular"></span>
+            </div>
+            <div id="ov-charge-meta" class="answer-meta tabular"></div>
+          </article>
+        </section>
+
+        <!-- Battery Level History Chart -->
+        <section class="panel" aria-labelledby="timeline-heading">
+          <div class="panel-header">
+            <h1 id="timeline-heading" class="panel-title">Battery History</h1>
+            <div class="panel-controls">
+              <label class="toggle-chip">
+                <input type="checkbox" id="toggle-power">
+                <span>Show watts</span>
+              </label>
+            </div>
+          </div>
+          <div class="chart-container" id="timeline-wrap">
+            <svg id="timeline-svg" class="chart-svg" viewBox="0 0 900 245" preserveAspectRatio="none" role="img" aria-label="Battery level history"></svg>
+            <div id="timeline-tooltip" class="chart-tooltip" hidden></div>
+          </div>
+        </section>
+
+        <!-- Recent Sessions Preview -->
+        <section class="panel" aria-labelledby="recent-heading">
+          <div class="panel-header">
+            <h2 id="recent-heading" class="panel-title">Recent Sessions</h2>
+            <button type="button" id="btn-see-all" class="link-btn">View all →</button>
+          </div>
+          <div id="recent-sessions-list" class="session-list"></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- VIEW 2: CHARGING -->
+    <div role="tabpanel" id="view-charging" aria-labelledby="nav-charging" hidden="until-found">
+      <div class="view-stack">
+        <section class="metrics-strip" aria-label="Charging summary">
+          <div class="metric-card">
+            <div class="stat-label">Average speed</div>
+            <div id="chg-avg-w" class="stat-value tabular">—</div>
+            <div id="chg-avg-sub" class="stat-sub tabular">—</div>
+          </div>
+          <div class="metric-card">
+            <div class="stat-label">Typical window</div>
+            <div id="chg-range" class="stat-value tabular">—</div>
+            <div id="chg-range-sub" class="stat-sub tabular">—</div>
+          </div>
+          <div class="metric-card">
+            <div class="stat-label">Most common hour</div>
+            <div id="chg-peak-hour" class="stat-value tabular">—</div>
+            <div id="chg-count-sub" class="stat-sub tabular">—</div>
+          </div>
+        </section>
+
+        <section class="two-col-grid" aria-label="Charging charts">
+          <article class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">When I Charge</h2>
+                <p class="panel-subtitle">By local hour of day</p>
+              </div>
+              <div class="legend">
+                <span class="legend-item"><i class="swatch swatch-charge"></i>Awake</span>
+                <span class="legend-item"><i class="swatch swatch-mauve"></i>Asleep</span>
+              </div>
+            </div>
+            <div class="chart-container chart-compact" id="habits-wrap">
+              <svg id="habits-svg" class="chart-svg" viewBox="0 0 430 190" role="img" aria-label="Charging by hour of day"></svg>
+              <div id="habits-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Charge Speed by Level</h2>
+                <p class="panel-subtitle">Average &amp; peak watts</p>
+              </div>
+            </div>
+            <div class="chart-container chart-compact" id="speed-wrap">
+              <svg id="speed-svg" class="chart-svg" viewBox="0 0 430 190" role="img" aria-label="Charging speed by battery level"></svg>
+              <div id="speed-tooltip" class="chart-tooltip" hidden></div>
+            </div>
+          </article>
+        </section>
+
+        <section class="panel" aria-labelledby="charging-list-heading">
+          <div class="panel-header">
+            <h2 id="charging-list-heading" class="panel-title">Charging Sessions</h2>
+          </div>
+          <div id="charging-sessions-mount"></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- VIEW 3: SESSIONS -->
+    <div role="tabpanel" id="view-sessions" aria-labelledby="nav-sessions" hidden="until-found">
+      <div class="view-stack">
+        <section class="metrics-strip" aria-label="Battery endurance summary">
+          <div class="metric-card">
+            <div class="stat-label">Healthy range (80→20%)</div>
+            <div id="hist-usable-life" class="stat-value tabular">—</div>
+            <div id="hist-full-life" class="stat-sub tabular">—</div>
+          </div>
+          <div class="metric-card">
+            <div class="stat-label">In practice (per run)</div>
+            <div id="hist-avg-run" class="stat-value tabular">—</div>
+            <div id="hist-longest-run" class="stat-sub tabular">—</div>
+          </div>
+          <div class="metric-card">
+            <div class="stat-label">Sleep drain</div>
+            <div id="hist-sleep-drain" class="stat-value tabular">—</div>
+            <div id="hist-avg-draw" class="stat-sub tabular">—</div>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="sessions-list-heading">
+          <div class="panel-header">
+            <h2 id="sessions-list-heading" class="panel-title">All Sessions</h2>
+            <div class="filter-pills" role="group" aria-label="Filter sessions">
+              <button type="button" class="filter-pill" data-filter="all" aria-pressed="true">All <span id="count-all" class="pill-num tabular">0</span></button>
+              <button type="button" class="filter-pill" data-filter="discharge" aria-pressed="false">On Battery <span id="count-discharge" class="pill-num tabular">0</span></button>
+              <button type="button" class="filter-pill" data-filter="charge" aria-pressed="false">Charging <span id="count-charge" class="pill-num tabular">0</span></button>
+            </div>
+          </div>
+          <div id="sessions-table-mount"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- Native Modal Dialog for Session Detail Inspection -->
+  <dialog id="session-dialog" class="session-dialog" closedby="any" aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <div>
+        <h1 id="dialog-title" class="dialog-title">Session Details</h1>
+        <p id="dialog-subtitle" class="panel-subtitle"></p>
+      </div>
+      <form method="dialog">
+        <button type="submit" value="close" class="btn-icon" aria-label="Close session details" autofocus>
+          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+            <path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </form>
+    </div>
+
+    <div id="dialog-stats" class="dialog-stats-grid"></div>
+
+    <div class="chart-container dialog-chart-wrap">
+      <svg id="dialog-svg" class="chart-svg" viewBox="0 0 680 200" role="img" aria-label="Session battery and power curve"></svg>
+    </div>
+
+    <div id="dialog-notes" class="dialog-notes"></div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

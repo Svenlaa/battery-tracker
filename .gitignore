@@ -1,0 +1,19 @@
+# Generated runtime telemetry snapshots (personal battery history)
+web/data/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+
+# Local SQLite databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+
+# OS / Editor
+.DS_Store
+*.swp
