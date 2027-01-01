@@ -270,9 +270,9 @@ ExecStart={launcher} update
 Description=Battery Tracker — Low-power periodic snapshot timer
 
 [Timer]
-OnBootSec=2min
+OnBootSec=30s
 OnUnitActiveSec={args.every}
-AccuracySec=5min
+AccuracySec=1min
 Persistent=true
 
 [Install]
@@ -344,7 +344,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_open.set_defaults(func=cmd_open)
 
     sp_inst = sub.add_parser("install-service", help="Install systemd user timer (or --serve daemon) + desktop launcher")
-    sp_inst.add_argument("--every", default="30min", help="Static timer cadence (default: 30min)")
+    sp_inst.add_argument("--every", default="5min", help="Static timer cadence (default: 5min)")
     sp_inst.add_argument("--serve", action="store_true", help="Run built-in local HTTP server instead of static timer mode")
     sp_inst.add_argument("--host", default=DEFAULT_HOST, help="Bind host for --serve mode")
     sp_inst.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bind port for --serve mode")

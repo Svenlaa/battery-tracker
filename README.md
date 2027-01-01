@@ -47,7 +47,7 @@ Or install it as a background `systemd --user` service + desktop app launcher (s
 
 ### Option 2: Ultra-low-power static mode with Caddy / nginx / `vhost`
 
-Zero open localhost ports and **0 MB RAM idle**—`upowerd` handles continuous tracking, while a coalesced 30-minute `systemd --user` timer (`AccuracySec=5min`) updates static JSON files in `web/data/`:
+Zero open localhost ports and **0 MB RAM idle**—`upowerd` handles continuous tracking, while a coalesced 5-minute `systemd --user` timer (`AccuracySec=1min`) updates static JSON files in `web/data/`:
 
 ```bash
 ./battery-tracker install-service
@@ -66,7 +66,7 @@ vhost link battery . --static --root web
 ./battery-tracker status                  # Print current battery & 7-day summary
 ./battery-tracker update -v               # Record a snapshot & regenerate web/data/*.json
 ./battery-tracker serve [--port 8765]     # Run built-in local HTTP server
-./battery-tracker install-service         # Install 30min static timer + desktop entry
+./battery-tracker install-service         # Install 5min static timer + desktop entry (customizable via --every)
 ./battery-tracker install-service --serve # Install local HTTP server service + desktop entry
 ./battery-tracker uninstall-service       # Stop and remove systemd units & desktop entry
 ./battery-tracker open                    # Open dashboard in browser
