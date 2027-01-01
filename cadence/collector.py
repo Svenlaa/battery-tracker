@@ -10,6 +10,7 @@ from typing import Any
 
 from .sensors import get_clock_pair, get_upower_summary, read_battery_snapshot
 from .storage import BatteryStore
+from .system_info import read_hardware_info, read_system_snapshot
 from .upower_import import import_upower_history
 
 log = logging.getLogger("cadence.collector")
@@ -36,6 +37,10 @@ class BatteryCollector:
         self._subscribers: set[queue.Queue[dict[str, Any]]] = set()
 
         self._latest_snapshot: dict[str, Any] | None = None
+        self._latest_system: dict[str, Any] | None = None
+        self._hardware_info: dict[str, Any] = {}
+        self._last_system_sample_ts: float = 0.0
+        self._last_hardware_info_ts: float = 0.0
         self._upower_info: dict[str, Any] = {}
         self._last_upower_info_ts: float = 0.0
         self._prev_boottime: float | None = None
@@ -85,6 +90,25 @@ class BatteryCollector:
             self._upower_info = info
             self._last_upower_info_ts = now
             return dict(info)
+
+    def get_hardware_info(self) -> dict[str, Any]:
+        """Return cached static/slow-changing hardware dossier (refreshed every 10 min)."""
+        now = time.time()
+        with self._lock:
+            if self._hardware_info and (now - self._last_hardware_info_ts) < 600:
+                return dict(self._hardware_info)
+        info = read_hardware_info()
+        with self._lock:
+            self._hardware_info = info
+            self._last_hardware_info_ts = now
+            return dict(info)
+
+    def get_latest_system_snapshot(self) -> dict[str, Any] | None:
+        with self._lock:
+            if self._latest_system is not None:
+                return dict(self._latest_system)
+        hw = self.get_hardware_info()
+        return read_system_snapshot(hw_info=hw)
 
     def subscribe(self) -> queue.Queue[dict[str, Any]]:
         q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=32)
@@ -137,6 +161,20 @@ class BatteryCollector:
 
         with self._lock:
             self._latest_snapshot = data
+
+        # Low-overhead system health sampling: at most once every 5 minutes (or on status change)
+        now_m = time.monotonic()
+        if status_changed or (now_m - self._last_system_sample_ts) >= 300.0:
+            try:
+                hw = self.get_hardware_info()
+                sys_snap = read_system_snapshot(hw_info=hw)
+                self.store.insert_system_sample(sys_snap)
+                self.store.detect_and_record_system_changes(sys_snap, rebooted=False)
+                with self._lock:
+                    self._latest_system = sys_snap
+                    self._last_system_sample_ts = now_m
+            except Exception:
+                log.debug("System health sample skipped", exc_info=True)
 
         self._broadcast(
             {

@@ -37,6 +37,41 @@ CREATE TABLE IF NOT EXISTS metadata (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS system_samples (
+    ts INTEGER PRIMARY KEY,
+    cpu_temp_c REAL,
+    nvme_temp_c REAL,
+    wifi_temp_c REAL,
+    fan_rpm INTEGER,
+    power_profile TEXT,
+    mem_used_mb REAL,
+    mem_total_mb REAL,
+    disk_used_gb REAL,
+    disk_total_gb REAL,
+    disk_pct REAL,
+    nvme_wear_pct INTEGER,
+    nvme_tbw_gb REAL,
+    nvme_power_on_hours INTEGER,
+    load_avg_15m REAL,
+    uptime_s REAL,
+    awake_uptime_s REAL,
+    kernel_version TEXT,
+    bios_version TEXT,
+    os_version TEXT
+);
+
+CREATE TABLE IF NOT EXISTS system_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    old_value TEXT,
+    new_value TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_system_events_ts ON system_events(ts);
+
 """
 
 
@@ -175,6 +210,132 @@ class BatteryStore:
         with self._lock, closing(self._connect()) as conn:
             row = conn.execute("SELECT value FROM metadata WHERE key = ?", (key,)).fetchone()
             return str(row["value"]) if row else None
+
+    def insert_system_sample(self, sample: dict[str, Any]) -> None:
+        """Insert or replace a longitudinal system health sample."""
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO system_samples (
+                    ts, cpu_temp_c, nvme_temp_c, wifi_temp_c, fan_rpm,
+                    power_profile, mem_used_mb, mem_total_mb,
+                    disk_used_gb, disk_total_gb, disk_pct,
+                    nvme_wear_pct, nvme_tbw_gb, nvme_power_on_hours,
+                    load_avg_15m, uptime_s, awake_uptime_s,
+                    kernel_version, bios_version, os_version
+                ) VALUES (
+                    :ts, :cpu_temp_c, :nvme_temp_c, :wifi_temp_c, :fan_rpm,
+                    :power_profile, :mem_used_mb, :mem_total_mb,
+                    :disk_used_gb, :disk_total_gb, :disk_pct,
+                    :nvme_wear_pct, :nvme_tbw_gb, :nvme_power_on_hours,
+                    :load_avg_15m, :uptime_s, :awake_uptime_s,
+                    :kernel_version, :bios_version, :os_version
+                )
+                """,
+                {
+                    "ts": int(sample["ts"]),
+                    "cpu_temp_c": sample.get("cpu_temp_c"),
+                    "nvme_temp_c": sample.get("nvme_temp_c"),
+                    "wifi_temp_c": sample.get("wifi_temp_c"),
+                    "fan_rpm": sample.get("fan_rpm"),
+                    "power_profile": sample.get("power_profile"),
+                    "mem_used_mb": sample.get("mem_used_mb"),
+                    "mem_total_mb": sample.get("mem_total_mb"),
+                    "disk_used_gb": sample.get("disk_used_gb"),
+                    "disk_total_gb": sample.get("disk_total_gb"),
+                    "disk_pct": sample.get("disk_pct"),
+                    "nvme_wear_pct": sample.get("nvme_wear_pct"),
+                    "nvme_tbw_gb": sample.get("nvme_tbw_gb"),
+                    "nvme_power_on_hours": sample.get("nvme_power_on_hours"),
+                    "load_avg_15m": sample.get("load_avg_15m"),
+                    "uptime_s": sample.get("uptime_s"),
+                    "awake_uptime_s": sample.get("awake_uptime_s"),
+                    "kernel_version": sample.get("kernel_version"),
+                    "bios_version": sample.get("bios_version"),
+                    "os_version": sample.get("os_version"),
+                },
+            )
+
+    def get_system_samples(
+        self,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if since_ts is not None:
+            clauses.append("ts >= ?")
+            params.append(int(since_ts))
+        if until_ts is not None:
+            clauses.append("ts <= ?")
+            params.append(int(until_ts))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        query = f"SELECT * FROM system_samples {where} ORDER BY ts ASC"
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [dict(r) for r in rows]
+
+    def record_system_event(
+        self,
+        ts: int,
+        kind: str,
+        summary: str,
+        old_value: str | None = None,
+        new_value: str | None = None,
+    ) -> None:
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO system_events (ts, kind, summary, old_value, new_value)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (int(ts), str(kind), str(summary), old_value, new_value),
+            )
+
+    def get_system_events(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM system_events ORDER BY ts DESC, id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def detect_and_record_system_changes(self, sample: dict[str, Any], rebooted: bool = False) -> list[str]:
+        """Compare latest system snapshot against stored metadata and log updates/reboots."""
+        recorded: list[str] = []
+        ts = int(sample["ts"])
+
+        checks = [
+            ("last_kernel_version", sample.get("kernel_version"), "kernel", "Kernel updated"),
+            ("last_bios_version", sample.get("bios_version"), "bios", "BIOS firmware updated"),
+            ("last_os_version", sample.get("os_version"), "os", "OS version updated"),
+        ]
+        for meta_key, cur_val, kind, label in checks:
+            if not cur_val:
+                continue
+            prev_val = self.get_meta(meta_key)
+            if prev_val and prev_val != cur_val:
+                self.record_system_event(
+                    ts=ts,
+                    kind=kind,
+                    summary=f"{label}: {prev_val} → {cur_val}",
+                    old_value=prev_val,
+                    new_value=cur_val,
+                )
+                recorded.append(kind)
+            self.set_meta(meta_key, str(cur_val))
+
+        if rebooted:
+            self.record_system_event(
+                ts=ts,
+                kind="reboot",
+                summary=f"System booted ({sample.get('kernel_version') or 'Linux'})",
+                old_value=None,
+                new_value=sample.get("kernel_version"),
+            )
+            recorded.append("reboot")
+
+        return recorded
 
     def get_stats(self) -> dict[str, Any]:
         with self._lock, closing(self._connect()) as conn:
