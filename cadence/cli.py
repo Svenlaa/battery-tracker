@@ -207,30 +207,7 @@ def cmd_install_service(args: argparse.Namespace) -> int:
 
     _stop_units()
 
-    # Install icon (reusing web/favicon.svg), desktop launcher, and ~/.local/bin symlink
-    icon_dir = Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps"
-    icon_dir.mkdir(parents=True, exist_ok=True)
-    icon_path = icon_dir / "cadence.svg"
-    shutil.copyfile(PROJECT_ROOT / "web" / "favicon.svg", icon_path)
-
-    apps_dir = Path.home() / ".local" / "share" / "applications"
-    apps_dir.mkdir(parents=True, exist_ok=True)
-    desktop_path = apps_dir / "cadence.desktop"
-    open_args = f"open --local --port {args.port}" if args.serve else "open"
-    desktop_path.write_text(
-        f"""[Desktop Entry]
-Type=Application
-Name=Cadence
-Comment=Personal Linux dashboard for AI usage, battery endurance, and screen time
-Exec={launcher} {open_args}
-Icon={icon_path}
-Terminal=false
-Categories=System;Utility;Monitor;
-StartupNotify=true
-""",
-        encoding="utf-8",
-    )
-
+    # Install ~/.local/bin symlink
     local_bin = Path.home() / ".local" / "bin"
     local_bin.mkdir(parents=True, exist_ok=True)
     bin_link = local_bin / "cadence"
@@ -262,7 +239,6 @@ WantedBy=default.target
         subprocess.run(["systemctl", "--user", "enable", "cadence.service"], check=True)
         subprocess.run(["systemctl", "--user", "restart", "cadence.service"], check=True)
         print(f"Installed systemd service:      {service_path}")
-        print(f"Installed desktop app launcher: {desktop_path}")
         print(f"Dashboard URL:                  http://{args.host}:{args.port}")
         return 0
 
@@ -317,7 +293,6 @@ WantedBy=default.target
     print(f"Installed systemd oneshot service: {service_path}")
     print(f"Installed systemd timer ({args.every}):    {timer_path}")
     print(f"Installed D-Bus event watcher:     {watch_path}")
-    print(f"Installed desktop app launcher:    {desktop_path}")
     print(f"Static data directory:             {WEB_DATA_DIR}")
     if _url_ok(f"{VHOST_URL}/data/dashboard-7d.json", timeout=1.0):
         print(f"Dashboard URL:                     {VHOST_URL}")
@@ -342,7 +317,7 @@ def cmd_uninstall_service(_args: argparse.Namespace) -> int:
     ):
         path.unlink(missing_ok=True)
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
-    print("Uninstalled Cadence timer, watcher, service, and desktop entry.")
+    print("Uninstalled Cadence timer, watcher, and service.")
     return 0
 
 
@@ -376,7 +351,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_open.add_argument("--local", action="store_true", help="Open local dev server instead of vhost")
     sp_open.set_defaults(func=cmd_open)
 
-    sp_inst = sub.add_parser("install-service", help="Install event-driven watcher + systemd timer (or --serve daemon) + desktop launcher")
+    sp_inst = sub.add_parser("install-service", help="Install event-driven watcher + systemd timer (or --serve daemon)")
     sp_inst.add_argument("--every", default="15min", help="Static timer cadence (default: 15min)")
     sp_inst.add_argument("--serve", action="store_true", help="Run built-in local HTTP server instead of static timer mode")
     sp_inst.add_argument("--host", default=DEFAULT_HOST, help="Bind host for --serve mode")

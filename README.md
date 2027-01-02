@@ -38,7 +38,7 @@ Try it immediately in the foreground:
 ./bin/cadence serve --open
 ```
 
-Or install it as a background `systemd --user` service + desktop app launcher (served on `http://127.0.0.1:8765`):
+Or install it as a background `systemd --user` service (served on `http://127.0.0.1:8765`):
 
 ```bash
 ./bin/cadence install-service --serve
@@ -80,7 +80,7 @@ ls -lh web/data/                                    # Verify generated static JS
 Files created by `install-service` (all user-scoped, no root required):
 - Database: `~/.local/share/cadence/cadence.db` (SQLite WAL)
 - Systemd units: `~/.config/systemd/user/cadence.{service,timer}` and `cadence-watch.service`
-- CLI & app launcher: `~/.local/bin/cadence`, `~/.local/share/applications/cadence.desktop`
+- CLI symlink: `~/.local/bin/cadence`
 - Static snapshots (static mode): `<repo>/web/data/dashboard-{24h,7d,30d,all}.json`
 
 ## CLI Reference
@@ -89,9 +89,9 @@ Files created by `install-service` (all user-scoped, no root required):
 ./bin/cadence status                  # Print current battery, wellbeing & 7-day AI summary
 ./bin/cadence update -v               # Record a snapshot & regenerate web/data/*.json
 ./bin/cadence serve [--port 8765]     # Run built-in local HTTP server
-./bin/cadence install-service         # Install event watcher + 15min static timer + desktop entry
-./bin/cadence install-service --serve # Install local HTTP server service + desktop entry
-./bin/cadence uninstall-service       # Stop and remove systemd units & desktop entry
+./bin/cadence install-service         # Install event watcher + 15min static timer
+./bin/cadence install-service --serve # Install local HTTP server service
+./bin/cadence uninstall-service       # Stop and remove systemd units
 ./bin/cadence open                    # Open dashboard in browser
 ```
 
