@@ -118,6 +118,6 @@ class BatteryCollector:
             if (now_m - self._last_ai_quota_sample_ts) >= 900.0:
                 self._last_ai_quota_sample_ts = now_m
                 try:
-                    fetch_agy_quota_cached(self.store, max_age_s=900)
+                    fetch_agy_quota_cached(self.store)
                 except Exception:
                     log.debug("AI quota background sample skipped", exc_info=True)

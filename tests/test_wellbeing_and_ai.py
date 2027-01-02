@@ -7,11 +7,14 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 from cadence.ai_usage import (
+    QUOTA_CACHE_TTL_S,
     compute_ai_usage_analytics,
     compute_quota_forecast,
     estimate_turn_cost_usd,
+    fetch_agy_quota_cached,
     parse_agy_usage_json,
     sync_antigravity_usage,
 )
@@ -297,6 +300,65 @@ class AntigravityAIUsageTests(unittest.TestCase):
         # Anchor point at now - 4h is retained so the chart can interpolate cleanly at now - 3h
         self.assertEqual(fc_5h["points"][0]["ts"], now - 4 * 3600)
         self.assertEqual(fc_5h["points"][0]["remaining_pct"], 89.0)
+
+    def test_fetch_agy_quota_cached_ttl_reuse_and_refresh(self) -> None:
+        raw_fresh = json.dumps({
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {"id": "gemini-5h", "name": "5h", "window": "5h", "remaining_fraction": 0.68, "reset_time": "2027-01-02T04:11:05Z"},
+                            ],
+                        }
+                    ]
+                },
+            },
+        })
+        t0 = 1798847114
+        cached = {
+            "fetched_ts": t0,
+            "groups": [
+                {
+                    "name": "Gemini Models",
+                    "description": "",
+                    "buckets": [{"id": "gemini-5h", "name": "5h", "window": "5h", "remaining_pct": 84.3, "reset_ts": t0 + 16000}],
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            store = BatteryStore(Path(tmp) / "test.db")
+            store.set_meta("agy_quota_json", json.dumps(cached))
+
+            # Within TTL (e.g. 2 min later): reuses cache without invoking `agy`
+            with (
+                mock.patch("cadence.ai_usage.time.time", return_value=t0 + QUOTA_CACHE_TTL_S - 60),
+                mock.patch("cadence.ai_usage.shutil.which", return_value="/usr/bin/agy"),
+                mock.patch("cadence.ai_usage.subprocess.run") as run_mock,
+            ):
+                res = fetch_agy_quota_cached(store)
+                self.assertIsNotNone(res)
+                assert res is not None
+                self.assertEqual(res["fetched_ts"], t0)
+                run_mock.assert_not_called()
+
+            # After TTL (e.g. 10 min later, like an off-cycle update before the next timer tick): refreshes
+            t_later = t0 + 600
+            fake_proc = mock.Mock(returncode=0, stdout=raw_fresh)
+            with (
+                mock.patch("cadence.ai_usage.time.time", return_value=t_later),
+                mock.patch("cadence.ai_usage.shutil.which", return_value="/usr/bin/agy"),
+                mock.patch("cadence.ai_usage.subprocess.run", return_value=fake_proc) as run_mock,
+            ):
+                res = fetch_agy_quota_cached(store)
+                self.assertIsNotNone(res)
+                assert res is not None
+                run_mock.assert_called_once()
+                self.assertEqual(res["fetched_ts"], t_later)
+                self.assertEqual(res["groups"][0]["buckets"][0]["remaining_pct"], 68.0)
 
 
 if __name__ == "__main__":

@@ -47,7 +47,7 @@ Or install it as a background `systemd --user` service + desktop app launcher (s
 
 ### Option 2: Event-driven static mode with Caddy / nginx / `vhost`
 
-Zero open localhost ports and **0% idle CPU**—`upowerd` handles continuous wattage logging, a tiny user-space D-Bus watcher (`cadence-watch.service`) triggers snapshots the instant you **plug in, unplug, suspend, or resume**, and a coalesced **30-minute** timer (`AccuracySec=5min`) keeps long sessions up to date in `web/data/`:
+Zero open localhost ports and **0% idle CPU**—`upowerd` handles continuous wattage logging, a tiny user-space D-Bus watcher (`cadence-watch.service`) triggers snapshots the instant you **plug in, unplug, suspend, or resume**, and a coalesced **15-minute** timer (`AccuracySec=1min`) keeps long sessions up to date in `web/data/`:
 
 ```bash
 ./bin/cadence install-service
@@ -89,7 +89,7 @@ Files created by `install-service` (all user-scoped, no root required):
 ./bin/cadence status                  # Print current battery, wellbeing & 7-day AI summary
 ./bin/cadence update -v               # Record a snapshot & regenerate web/data/*.json
 ./bin/cadence serve [--port 8765]     # Run built-in local HTTP server
-./bin/cadence install-service         # Install event watcher + 30min static timer + desktop entry
+./bin/cadence install-service         # Install event watcher + 15min static timer + desktop entry
 ./bin/cadence install-service --serve # Install local HTTP server service + desktop entry
 ./bin/cadence uninstall-service       # Stop and remove systemd units & desktop entry
 ./bin/cadence open                    # Open dashboard in browser

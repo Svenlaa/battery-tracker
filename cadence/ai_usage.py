@@ -217,9 +217,12 @@ def parse_agy_usage_json(raw_output: str | None) -> dict[str, Any] | None:
     }
 
 
+QUOTA_CACHE_TTL_S = 180
+
+
 def fetch_agy_quota_cached(
     store: BatteryStore,
-    max_age_s: int = 900,
+    max_age_s: int = QUOTA_CACHE_TTL_S,
     force: bool = False,
 ) -> dict[str, Any] | None:
     """Fetch `agy usage --json` (zero LLM tokens), cached in SQLite for `max_age_s` seconds."""
@@ -534,9 +537,11 @@ def compute_quota_forecast(
 def build_quota_with_forecasts(
     store: BatteryStore,
     now_ts: int | None = None,
+    max_age_s: int = QUOTA_CACHE_TTL_S,
+    force: bool = False,
 ) -> dict[str, Any] | None:
     """Fetch cached Antigravity quota and attach burn-rate forecasts for every bucket."""
-    quota = fetch_agy_quota_cached(store)
+    quota = fetch_agy_quota_cached(store, max_age_s=max_age_s, force=force)
     if not quota or not quota.get("groups"):
         return quota
     now = int(now_ts if now_ts is not None else time.time())
